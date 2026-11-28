@@ -1,8 +1,8 @@
-version: 1.1.2
+version: 2.1.1
 files:
-  - url: Rapor-Digital-Setup-1.1.2.exe
-    sha512: uRgFks4YB0YfrugXDl7jZkGq7qXDPEee1ePHUniUFr/oCP8YhiPCo/pEOkEkPk3iLTAi18kBnNkOcwXROq+eww==
-    size: 79004483
-path: Rapor-Digital-Setup-1.1.2.exe
-sha512: uRgFks4YB0YfrugXDl7jZkGq7qXDPEee1ePHUniUFr/oCP8YhiPCo/pEOkEkPk3iLTAi18kBnNkOcwXROq+eww==
-releaseDate: '2026-11-28T12:14:55.956Z'
+  - url: Rapor-Digital-Setup-2.1.1.exe
+    sha512: mrDg3mE/YQm3meQp89Mvg2wwC1rm53aBkcmeC1CSQsB09M03Us6HLfJdE/hfaGXrTiOFMWeetMSmUCJW9oDQ0w==
+    size: 79008410
+path: Rapor-Digital-Setup-2.1.1.exe
+sha512: mrDg3mE/YQm3meQp89Mvg2wwC1rm53aBkcmeC1CSQsB09M03Us6HLfJdE/hfaGXrTiOFMWeetMSmUCJW9oDQ0w==
+releaseDate: '2026-11-28T13:47:25.377Z'
