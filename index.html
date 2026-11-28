@@ -158,6 +158,16 @@
   .scroll-x{overflow-x:auto;}
 
   #print-area{ display:none; }
+  /* ---- Pratinjau cetak ---- */
+  #print-area.preview{display:block;position:fixed;left:0;right:0;top:64px;bottom:0;overflow:auto;background:#6b6f76;padding:24px 12px 48px;z-index:9998;}
+  #print-area.bw{filter:grayscale(1);}
+  .pv-kertas{width:var(--pw,210mm);margin:0 auto;background:#fff;box-shadow:0 6px 28px rgba(0,0,0,.45);box-sizing:border-box;padding:15mm;min-height:var(--ph,297mm);}
+  #pv-bar{position:fixed;left:0;right:0;top:0;z-index:9999;display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;padding:10px 20px;background:linear-gradient(180deg,#14233b,#0c1626);color:#fff;box-shadow:0 2px 12px rgba(0,0,0,.35);}
+  #pv-bar label{display:flex;align-items:center;gap:6px;font-size:12.5px;}
+  #pv-bar select,#pv-bar input[type=date]{padding:5px 8px;border-radius:6px;border:1px solid #cfd4dc;background:#fff;color:#111;font-size:12.5px;font-family:inherit;}
+  #pv-bar .pv-btn{padding:9px 16px;border-radius:9px;font-weight:700;font-size:12.5px;cursor:pointer;font-family:inherit;}
+  #pv-bar .pv-tutup{background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.25);}
+  #pv-bar .pv-cetak{background:linear-gradient(180deg,#e0b562,#c4953a);color:#2a1d05;border:1px solid #c4953a;}
   @media print{
     @page{ margin:15mm; }
     body *{visibility:hidden;}
@@ -165,6 +175,9 @@
     #print-area{display:block;position:absolute;left:0;top:0;width:100%;}
     #print-area *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
     .no-print{display:none !important;}
+    #pv-bar{display:none !important;}
+    #print-area.preview{position:absolute !important;top:0 !important;bottom:auto !important;left:0 !important;right:auto !important;width:100% !important;padding:0 !important;background:none !important;overflow:visible !important;}
+    #print-area .pv-kertas{width:auto !important;min-height:0 !important;padding:0 !important;margin:0 !important;box-shadow:none !important;}
   }
 
   .seal{
@@ -1510,6 +1523,14 @@ function openSekolahForm(id, data){
         <input id="f-nama" class="box-input" placeholder="Nama sekolah" value="${escHtml(data.nama||'')}">
         <input id="f-npsn" class="box-input" placeholder="NPSN" value="${escHtml(data.npsn||'')}">
         <input id="f-alamat" class="box-input" placeholder="Alamat" value="${escHtml(data.alamat||'')}">
+        <input id="f-kab" class="box-input" placeholder="Kabupaten/Kota (untuk sampul rapor)" value="${escHtml(data.kabupaten||'')}">
+        <div style="font-size:12.5px;color:var(--text-soft);">Logo sekolah (untuk sampul rapor)
+          <div style="display:flex;align-items:center;gap:12px;margin-top:5px;">
+            <img id="logo-prev" alt="" style="height:56px;max-width:80px;object-fit:contain;${data.logo?'':'display:none;'}" ${data.logo?`src="${data.logo}"`:''}>
+            <input id="f-logo" type="file" accept="image/*" style="font-size:12px;">
+            <button type="button" class="btn btn-outline btn-sm" id="hapus-logo">Hapus</button>
+          </div>
+        </div>
         <p style="font-size:12px;color:var(--text-soft);margin:0;line-height:1.6;">Tahun ajaran dan semester aktif diatur oleh Admin Sekolah masing-masing melalui menu Data Sekolah.</p>
       </div>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px;">
@@ -1517,11 +1538,21 @@ function openSekolahForm(id, data){
         <button class="btn btn-primary btn-sm" id="save-sek">Simpan</button>
       </div>
     </div>`);
+  let logoBaru = data.logo || '';
+  el('f-logo').addEventListener('change', async ()=>{
+    const f = el('f-logo').files[0]; if(!f) return;
+    try{
+      logoBaru = await bacaLogoFile(f);
+      el('logo-prev').src = logoBaru; el('logo-prev').style.display = '';
+    }catch(e){ toast(e.message,'err'); }
+  });
+  el('hapus-logo').addEventListener('click', ()=>{ logoBaru=''; el('f-logo').value=''; el('logo-prev').style.display='none'; });
   el('save-sek').addEventListener('click', async ()=>{
     const nama = el('f-nama').value.trim();
     if(!nama){ toast('Nama sekolah wajib diisi.','err'); return; }
     const payload = {
       nama, npsn: el('f-npsn').value.trim(), alamat: el('f-alamat').value.trim(),
+      kabupaten: el('f-kab').value.trim(), logo: logoBaru,
     };
     const refId = id || uid();
     const ok = await simpanAman(()=> db.ref('sekolah/'+refId).update(payload), 'Data sekolah tersimpan.');
@@ -1658,6 +1689,27 @@ async function renderASOverview(target, sid){
     </div>`;
 }
 
+/* Baca file gambar logo, perkecil (maks 300px) dan kembalikan sebagai data URL PNG. */
+function bacaLogoFile(file){
+  return new Promise((resolve, reject)=>{
+    const rd = new FileReader();
+    rd.onerror = ()=> reject(new Error('File tidak dapat dibaca.'));
+    rd.onload = ()=>{
+      const im = new Image();
+      im.onerror = ()=> reject(new Error('File bukan gambar yang valid.'));
+      im.onload = ()=>{
+        const k = Math.min(1, 300/Math.max(im.width, im.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.width*k)); c.height = Math.max(1, Math.round(im.height*k));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/png'));
+      };
+      im.src = rd.result;
+    };
+    rd.readAsDataURL(file);
+  });
+}
+
 async function renderASDataSekolah(target, sid){
   const snap = await db.ref('sekolah/'+sid).once('value');
   const s = snap.val() || {};
@@ -1702,23 +1754,13 @@ async function renderASDataSekolah(target, sid){
     </div>`;
   target.appendChild(wrap);
   let logoBaru = s.logo || '';
-  el('f-logo').addEventListener('change', ()=>{
+  el('f-logo').addEventListener('change', async ()=>{
     const f = el('f-logo').files[0]; if(!f) return;
-    const rd = new FileReader();
-    rd.onload = ()=>{
-      const im = new Image();
-      im.onload = ()=>{
-        const k = Math.min(1, 300/Math.max(im.width, im.height));
-        const c = document.createElement('canvas');
-        c.width = Math.round(im.width*k); c.height = Math.round(im.height*k);
-        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-        logoBaru = c.toDataURL('image/png');
-        el('logo-prev').src = logoBaru; el('logo-prev').style.display = '';
-      };
-      im.onerror = ()=> toast('File gambar tidak dapat dibaca.','err');
-      im.src = rd.result;
-    };
-    rd.readAsDataURL(f);
+    try{
+      logoBaru = await bacaLogoFile(f);
+      el('logo-prev').src = logoBaru; el('logo-prev').style.display = '';
+      toast('Logo dipilih. Klik "Simpan Perubahan" untuk menyimpan.');
+    }catch(e){ toast(e.message,'err'); }
   });
   el('hapus-logo').addEventListener('click', ()=>{ logoBaru=''; el('f-logo').value=''; el('logo-prev').style.display='none'; });
   el('save-datasekolah').addEventListener('click', async ()=>{
@@ -3009,11 +3051,100 @@ async function renderNotifikasiWaliKelas(target){
   }));
 }
 
+/* ===================== PRATINJAU CETAK ===================== */
+const PV_KERTAS = {
+  A4:     {nama:'A4',          w:210, h:297, css:'A4'},
+  F4:     {nama:'F4 (Folio)',  w:215, h:330, css:'215mm 330mm'},
+  Letter: {nama:'Letter',      w:216, h:279, css:'letter'},
+  Legal:  {nama:'Legal',       w:216, h:356, css:'legal'},
+};
+const PV_BULAN = ['januari','februari','maret','april','mei','juni','juli','agustus','september','oktober','november','desember'];
+function pvIso(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function pvTanggalAwal(teks){
+  const m = String(teks||'').match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})/);
+  if(m){
+    const bi = PV_BULAN.indexOf(m[2].toLowerCase());
+    if(bi>=0) return m[3]+'-'+String(bi+1).padStart(2,'0')+'-'+m[1].padStart(2,'0');
+  }
+  return pvIso(new Date());
+}
+function pvEsc(e){ if(e.key==='Escape') tutupPratinjau(); }
+function tutupPratinjau(){
+  ['print-area','pv-bar','pv-page'].forEach(id=>{ const x = el(id); if(x) x.remove(); });
+  document.removeEventListener('keydown', pvEsc);
+}
+/* Menampilkan isi #print-area sebagai pratinjau di layar lengkap dengan bilah alat
+   (tanggal laporan, ukuran kertas, warna, Tutup, Cetak/Simpan PDF).
+   opt.tanggalTeks: teks "Tempat, tanggal" pada rapor (bila ada, muncul kolom Tgl. laporan).
+   opt.kota: nama tempat yang dipertahankan saat tanggal diganti. */
+function bukaPratinjau(opt){
+  opt = opt || {};
+  const pa = el('print-area'); if(!pa) return;
+  const lama = el('pv-bar'); if(lama) lama.remove();
+  if(!pa.querySelector('.pv-kertas')){
+    const kertas = document.createElement('div'); kertas.className = 'pv-kertas';
+    while(pa.firstChild) kertas.appendChild(pa.firstChild);
+    pa.appendChild(kertas);
+  }
+  pa.classList.add('preview');
+  const bar = document.createElement('div'); bar.id = 'pv-bar';
+  bar.innerHTML = `
+    <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
+      <span style="font-family:'Fraunces',Georgia,serif;font-size:17px;font-weight:700;">Pratinjau Cetak</span>
+      <span style="font-size:12px;opacity:.75;">Periksa dokumen, lalu klik Cetak</span>
+    </div>
+    <div style="margin-left:auto;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;">
+      ${opt.tanggalTeks!=null? `<label>Tgl. laporan <input type="date" id="pv-tgl-in" value="${pvTanggalAwal(opt.tanggalTeks)}"></label>` : ''}
+      <label>Kertas <select id="pv-kertas">${Object.keys(PV_KERTAS).map(k=>`<option value="${k}">${PV_KERTAS[k].nama}</option>`).join('')}</select></label>
+      <label>Warna <select id="pv-warna"><option value="warna">Berwarna</option><option value="hitam">Hitam Putih</option></select></label>
+      <button type="button" class="pv-btn pv-tutup" id="pv-tutup">Tutup (Esc)</button>
+      <button type="button" class="pv-btn pv-cetak" id="pv-cetak">Cetak / Simpan PDF</button>
+    </div>`;
+  document.body.appendChild(bar);
+  const atur = ()=>{ pa.style.top = bar.offsetHeight+'px'; };
+  atur(); window.addEventListener('resize', atur);
+
+  let st = el('pv-page');
+  if(!st){ st = document.createElement('style'); st.id = 'pv-page'; document.head.appendChild(st); }
+  const terapkanKertas = ()=>{
+    const k = PV_KERTAS[el('pv-kertas').value] || PV_KERTAS.A4;
+    pa.style.setProperty('--pw', k.w+'mm'); pa.style.setProperty('--ph', k.h+'mm');
+    st.textContent = '@page{size:'+k.css+';margin:15mm;}';
+  };
+  terapkanKertas();
+  el('pv-kertas').addEventListener('change', terapkanKertas);
+  el('pv-warna').addEventListener('change', ()=> pa.classList.toggle('bw', el('pv-warna').value==='hitam'));
+  const tglIn = el('pv-tgl-in');
+  if(tglIn) tglIn.addEventListener('change', ()=>{
+    const t = el('pv-tgl'); if(!t || !tglIn.value) return;
+    const [y,m,d] = tglIn.value.split('-').map(Number);
+    t.textContent = (opt.kota? opt.kota+', ' : '') + fmtDate(new Date(y,m-1,d).getTime());
+  });
+  el('pv-tutup').addEventListener('click', ()=>{ window.removeEventListener('resize', atur); tutupPratinjau(); });
+  el('pv-cetak').addEventListener('click', ()=>{
+    const k = PV_KERTAS[el('pv-kertas').value] || PV_KERTAS.A4;
+    const hitam = el('pv-warna').value==='hitam';
+    // Aplikasi desktop: pilih tujuan (printer / simpan PDF), tanpa pratinjau kedua.
+    if(window.desktopApp && typeof window.desktopApp.cetak === 'function'){
+      window.desktopApp.cetak({hitam, w:k.w, h:k.h, namaFile: opt.namaFile});
+    } else {
+      window.print();
+    }
+  });
+  document.removeEventListener('keydown', pvEsc);
+  document.addEventListener('keydown', pvEsc);
+}
+
 /* ===================== PRINT SAMPUL ===================== */
 async function printSampul(sid, siswaUid){
   let siswa = {};
   try{ siswa = (await db.ref('users/'+siswaUid).once('value')).val() || {}; }
   catch(e){ console.error(e); toast(describeDbError(e), 'err'); return; }
+  // Ambil data sekolah terbaru agar logo yang baru diunggah admin langsung terbaca.
+  try{
+    const sSnap = await db.ref('sekolah/'+sid).once('value');
+    if(sSnap.val()) state.sekolahData = Object.assign({}, state.sekolahData, sSnap.val());
+  }catch(e){ console.error(e); }
   const sk = state.sekolahData || {};
   let old = el('print-area'); if(old) old.remove();
   const div = document.createElement('div');
@@ -3038,8 +3169,11 @@ async function printSampul(sid, siswaUid){
       </div>
     </div>`;
   document.body.appendChild(div);
+  // tunggu logo selesai dimuat agar tidak kosong saat dicetak
+  const imgs = Array.from(div.querySelectorAll('img'));
+  await Promise.all(imgs.map(im=> im.decode ? im.decode().catch(()=>{}) : Promise.resolve()));
   await new Promise(r=>setTimeout(r, 150));
-  window.print();
+  bukaPratinjau({namaFile: 'Sampul - '+(siswa.nama||'Siswa')});
 }
 
 /* ===================== PRINT RAPOR ===================== */
@@ -3183,7 +3317,7 @@ async function printRapor(sid, kelasId, semester, siswaUid){
       </div>` : ''}
 
       <table style="width:100%;margin-top:34px;">
-        <tr><td colspan="3" style="text-align:right;padding-bottom:26px;">${escHtml(tempatTanggal)}</td></tr>
+        <tr><td colspan="3" id="pv-tgl" style="text-align:right;padding-bottom:26px;">${escHtml(tempatTanggal)}</td></tr>
         <tr>
           <td style="width:34%;text-align:center;">Orang Tua/Wali</td>
           <td style="width:32%;"></td>
@@ -3211,7 +3345,7 @@ async function printRapor(sid, kelasId, semester, siswaUid){
   document.body.appendChild(div);
   // beri waktu browser merender isi rapor sebelum dialog cetak dibuka
   await new Promise(r=>setTimeout(r, 150));
-  window.print();
+  bukaPratinjau({namaFile: 'Rapor - '+(siswa.nama||'Siswa')+' - Semester '+semester, tanggalTeks: tempatTanggal, kota: tempatTanggal.includes(',')? tempatTanggal.split(',')[0].trim() : ''});
 }
 
 /* ===================== INIT ===================== */
