@@ -3104,19 +3104,19 @@ async function printRapor(sid, kelasId, semester, siswaUid){
       </div>
       <table style="width:100%;margin-bottom:6px;table-layout:fixed;border-collapse:collapse;">
         <colgroup>
-          <col style="width:95px;"><col style="width:33%;"><col style="width:125px;"><col>
+          <col style="width:95px;"><col style="width:33%;"><col style="width:170px;"><col>
         </colgroup>
         <tr>
           <td style="padding:2px 4px 2px 0;vertical-align:top;">Nama</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(siswa.nama||'')}</td>
-          <td style="padding:2px 4px 2px 30px;vertical-align:top;">Kelas</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(kelasInfo.nama||'')}</td>
+          <td style="padding:2px 4px 2px 55px;vertical-align:top;white-space:nowrap;">Kelas</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(kelasInfo.nama||'')}</td>
         </tr>
         <tr>
           <td style="padding:2px 4px 2px 0;vertical-align:top;">NIS/NISN</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(siswa.nis||'')}</td>
-          <td style="padding:2px 4px 2px 30px;vertical-align:top;">Semester</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${semesterLabel(semester)}</td>
+          <td style="padding:2px 4px 2px 55px;vertical-align:top;white-space:nowrap;">Semester</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${semesterLabel(semester)}</td>
         </tr>
         <tr>
           <td style="padding:2px 4px 2px 0;vertical-align:top;">Nama Sekolah</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(state.sekolahData?.nama||'')}</td>
-          <td style="padding:2px 4px 2px 30px;vertical-align:top;">Tahun Pelajaran</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(state.sekolahData?.tahunAjaranAktif||'')}</td>
+          <td style="padding:2px 4px 2px 55px;vertical-align:top;white-space:nowrap;">Tahun Pelajaran</td><td style="padding:2px 0;vertical-align:top;word-wrap:break-word;">: ${escHtml(state.sekolahData?.tahunAjaranAktif||'')}</td>
         </tr>
         <tr>
           <td style="padding:2px 4px 2px 0;vertical-align:top;">Alamat</td><td colspan="3" style="padding:2px 0;vertical-align:top;"><span style="display:inline-block;max-width:230px;word-wrap:break-word;">: ${escHtml(state.sekolahData?.alamat||'')}</span></td>
