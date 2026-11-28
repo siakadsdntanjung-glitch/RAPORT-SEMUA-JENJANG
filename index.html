@@ -276,7 +276,7 @@ const APP_LOGO = document.getElementById('app-favicon').getAttribute('href');
 /* PENTING: samakan angka ini dengan field "version" di package.json setiap kali merilis
    pembaruan aplikasi desktop. Saat dibungkus dengan Electron (lihat main.js/preload.js),
    nilai ini otomatis disinkronkan dari package.json lewat window.desktopApp.getVersion(). */
-let APP_VERSION = '1.2.4';
+let APP_VERSION = '2.1.1';
 if(window.desktopApp && typeof window.desktopApp.getVersion === 'function'){
   window.desktopApp.getVersion().then(v=>{ if(v) APP_VERSION = v; });
 }
@@ -1557,8 +1557,10 @@ function openSekolahForm(id, data){
     if(!nama){ toast('Nama sekolah wajib diisi.','err'); return; }
     const payload = {
       nama, npsn: el('f-npsn').value.trim(), alamat: el('f-alamat').value.trim(),
-      kabupaten: el('f-kab').value.trim(), logo: logoBaru,
     };
+    const kabBaru = el('f-kab').value.trim();
+    if(kabBaru !== (data.kabupaten||'')) payload.kabupaten = kabBaru;
+    if(logoBaru !== (data.logo||'')) payload.logo = logoBaru;
     const refId = id || uid();
     const ok = await simpanAman(()=> db.ref('sekolah/'+refId).update(payload), 'Data sekolah tersimpan.');
     if(!ok) return;
@@ -1703,11 +1705,18 @@ function bacaLogoFile(file){
       const im = new Image();
       im.onerror = ()=> reject(new Error('File bukan gambar yang valid.'));
       im.onload = ()=>{
-        const k = Math.min(1, 300/Math.max(im.width, im.height));
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(im.width*k)); c.height = Math.max(1, Math.round(im.height*k));
-        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-        resolve(c.toDataURL('image/png'));
+        // Perkecil (maks 300px); bila hasilnya masih besar, kecilkan lagi agar muat di batas database.
+        let k = Math.min(1, 300/Math.max(im.width, im.height)), out = '';
+        for(let i=0;i<6;i++){
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(im.width*k)); c.height = Math.max(1, Math.round(im.height*k));
+          c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+          out = c.toDataURL('image/png');
+          if(out.length <= 150000) break;
+          k *= 0.75;
+        }
+        if(out.length > 200000){ reject(new Error('Logo terlalu besar. Pilih gambar yang lebih sederhana atau lebih kecil.')); return; }
+        resolve(out);
       };
       im.src = rd.result;
     };
@@ -1791,8 +1800,11 @@ async function renderASDataSekolah(target, sid){
       if(!yakin) return;
     }
     const payload = { nama, npsn: el('f-npsn').value.trim(), alamat: el('f-alamat').value.trim(),
-      kabupaten: el('f-kab').value.trim(), logo: logoBaru,
       tahunAjaranAktif: ta, semesterAktif: sem };
+    // Kolom baru hanya dikirim bila berubah, agar penyimpanan data lain tidak ikut tertolak aturan Firebase.
+    const kabBaru = el('f-kab').value.trim();
+    if(kabBaru !== (s.kabupaten||'')) payload.kabupaten = kabBaru;
+    if(logoBaru !== (s.logo||'')) payload.logo = logoBaru;
     const ok = await simpanAman(()=> db.ref('sekolah/'+sid).update(payload), 'Data sekolah tersimpan.');
     if(!ok) return;
     state.sekolahData = Object.assign({}, state.sekolahData, payload);
