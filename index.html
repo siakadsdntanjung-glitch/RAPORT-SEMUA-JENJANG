@@ -8,12 +8,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<script src="vendor/firebase-app-compat.js"></script>
-<script src="vendor/firebase-auth-compat.js"></script>
-<script src="vendor/firebase-database-compat.js"></script>
-<script src="vendor/jss.min.js"></script>
-<script src="vendor/jss-preset-default.min.js"></script>
-<script src="vendor/exceljs.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jss@10.10.0/dist/jss.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jss-preset-default@10.10.0/dist/jss-preset-default.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <style>
   :root{
     --maroon:#6B1E23;
@@ -269,349 +269,7 @@ const app = firebase.initializeApp(firebaseConfig);
 const secondaryApp = firebase.initializeApp(firebaseConfig, "Secondary");
 const auth = app.auth();
 const secondaryAuth = secondaryApp.auth();
-/* ===================== LAPISAN OFFLINE (cache lokal + antrean sinkron) =====================
-   Semua pemanggilan db.ref(...) di aplikasi tetap sama, tetapi sekarang lewat lapisan ini:
-   - Baca : online -> ambil dari Firebase lalu simpan salinan di IndexedDB; offline -> baca salinan lokal.
-   - Tulis: langsung diterapkan ke salinan lokal + masuk antrean; dikirim otomatis saat ada jaringan.
-   - Login: login online menyimpan hash kata sandi (PBKDF2) di komputer ini untuk login offline. */
-const fdb = app.database();
-const OFFLINE_LOGIN_MAX_HARI = 30;
-let rdConn = null;            // status .info/connected (null = belum diketahui)
-let rdPending = [];           // salinan antrean tulis
-let rdFailed = [];            // perubahan yang ditolak server
-let rdNeedReauth = false;
-let offlineSession = null;    // {uid,email,password} bila masuk lewat login lokal
-const rdResults = new Map();
-
-function rdSegs(p){ return String(p||'').split('/').filter(Boolean); }
-function rdPath(p){ return rdSegs(p).join('/'); }
-function rdClone(v){ return (v===undefined||v===null) ? null : JSON.parse(JSON.stringify(v)); }
-function rdIsOnline(){ return navigator.onLine && rdConn!==false; }
-function rdTimeout(p, ms){
-  return new Promise((res,rej)=>{
-    const t=setTimeout(()=>{ const e=new Error('Koneksi lambat atau terputus'); e.code='rd/timeout'; rej(e); }, ms);
-    p.then(v=>{ clearTimeout(t); res(v); }, e=>{ clearTimeout(t); rej(e); });
-  });
-}
-function rdIsNetErr(e){
-  const m=String((e&&e.code)||'')+' '+String((e&&e.message)||'');
-  return /rd\/timeout|network|offline|disconnect|failed to fetch/i.test(m) && !/permission_denied/i.test(m);
-}
-function rdCurUid(){ return auth.currentUser ? auth.currentUser.uid : (offlineSession ? offlineSession.uid : null); }
-
-/* ---- IndexedDB ---- */
-const RD_IDB = (()=>{
-  let dbp=null;
-  const open=()=> dbp || (dbp=new Promise((res,rej)=>{
-    const r=indexedDB.open('rd_offline',1);
-    r.onupgradeneeded=()=>{ const d=r.result;
-      d.createObjectStore('cache',{keyPath:'k'});
-      d.createObjectStore('outbox',{keyPath:'id',autoIncrement:true});
-      d.createObjectStore('failed',{keyPath:'id',autoIncrement:true}); };
-    r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);
-  }));
-  const run=(store,mode,fn)=>open().then(d=>new Promise((res,rej)=>{
-    const rq=fn(d.transaction(store,mode).objectStore(store));
-    rq.onsuccess=()=>res(rq.result); rq.onerror=()=>rej(rq.error);
-  }));
-  return {
-    get:(s,k)=>run(s,'readonly',o=>o.get(k)),
-    put:(s,v)=>run(s,'readwrite',o=>o.put(v)),
-    add:(s,v)=>run(s,'readwrite',o=>o.add(v)),
-    del:(s,k)=>run(s,'readwrite',o=>o.delete(k)),
-    all:(s)=>run(s,'readonly',o=>o.getAll()),
-    keys:(s)=>run(s,'readonly',o=>o.getAllKeys()),
-    clear:(s)=>run(s,'readwrite',o=>o.clear()),
-  };
-})();
-
-/* ---- Operasi pohon data (meniru perilaku Realtime Database) ---- */
-function rdGetRel(v, segs){
-  for(const s of segs){ if(v===null||v===undefined||typeof v!=='object') return null; v=v[s]; }
-  return v===undefined?null:v;
-}
-function rdSetDeep(base, segs, val){
-  if(!segs.length) return val;
-  const o=(base&&typeof base==='object')?Object.assign({},base):{};
-  const nv=rdSetDeep(o[segs[0]], segs.slice(1), val);
-  if(nv===null||nv===undefined) delete o[segs[0]]; else o[segs[0]]=nv;
-  return Object.keys(o).length?o:null;
-}
-function rdPrune(v){
-  if(v===null||v===undefined) return null;
-  if(typeof v!=='object') return v;
-  const o={}; for(const k of Object.keys(v)){ const c=rdPrune(v[k]); if(c!==null) o[k]=c; }
-  return Object.keys(o).length?o:null;
-}
-function rdAssigns(op){
-  const P=rdSegs(op.path);
-  if(op.type==='update') return Object.keys(op.value||{}).map(k=>[P.concat(rdSegs(k)), rdPrune(op.value[k])]);
-  return [[P, op.type==='remove'?null:rdPrune(op.value)]];
-}
-function rdPrefix(a,b){ if(a.length>b.length) return false; for(let i=0;i<a.length;i++) if(a[i]!==b[i]) return false; return true; }
-function rdApplyOp(base,R,op){
-  for(const [A,v] of rdAssigns(op)){
-    if(rdPrefix(A,R)) base=rdGetRel(v,R.slice(A.length));
-    else if(rdPrefix(R,A)) base=rdSetDeep(base,A.slice(R.length),v);
-  }
-  return base===undefined?null:base;
-}
-function rdRelated(op,R){ return rdAssigns(op).some(([A])=>rdPrefix(A,R)||rdPrefix(R,A)); }
-function rdFilter(map,q){
-  if(!q||!map||typeof map!=='object') return map;
-  const o={}; for(const k of Object.keys(map)){ const c=map[k]; if(c&&typeof c==='object'&&c[q.field]===q.val) o[k]=c; }
-  return Object.keys(o).length?o:null;
-}
-
-/* ---- Cache lokal ---- */
-function rdKey(path,q){ return rdPath(path)+(q?'?'+q.field+'='+q.val:''); }
-function rdParseKey(k){
-  const i=k.indexOf('?'); if(i<0) return {path:k,q:null};
-  const rest=k.slice(i+1), e=rest.indexOf('=');
-  return {path:k.slice(0,i), q:{field:rest.slice(0,e), val:rest.slice(e+1)}};
-}
-async function rdCacheApply(op){
-  const keys=await RD_IDB.keys('cache');
-  for(const k of keys){
-    const {path,q}=rdParseKey(k), R=rdSegs(path);
-    if(!rdRelated(op,R)) continue;
-    const e=await RD_IDB.get('cache',k); if(!e) continue;
-    let nv=rdApplyOp(e.val,R,op); if(q) nv=rdFilter(nv,q);
-    await RD_IDB.put('cache',{k, val:nv, at:e.at});
-  }
-}
-async function rdCachePut(path,q,val){
-  path=rdPath(path);
-  if(!q) await rdCacheApply({type:'set',path,value:val});
-  await RD_IDB.put('cache',{k:rdKey(path,q), val:(val===undefined?null:val), at:Date.now()});
-}
-async function rdCacheGet(path,q){
-  path=rdPath(path); const R=rdSegs(path);
-  const keys=await RD_IDB.keys('cache');
-  if(q){
-    const e=await RD_IDB.get('cache',rdKey(path,q)); if(e) return e.val;
-    let merged=null;
-    for(const k of keys){
-      if(rdParseKey(k).path!==path) continue;
-      const x=await RD_IDB.get('cache',k);
-      if(x&&x.val&&typeof x.val==='object') merged=Object.assign(merged||{},x.val);
-    }
-    return rdFilter(merged,q);
-  }
-  const e=await RD_IDB.get('cache',path); if(e) return e.val;
-  for(let n=R.length-1;n>=0;n--){                       // induk terdekat yang tersimpan utuh
-    const ap=R.slice(0,n).join('/');
-    if(keys.includes(ap)){ const x=await RD_IDB.get('cache',ap); if(x) return rdGetRel(x.val,R.slice(n)); }
-  }
-  for(let n=R.length-1;n>=0;n--){                       // hasil query pada induk (mis. users?sekolahId=...)
-    const ap=R.slice(0,n).join('/');
-    for(const k of keys){
-      const p=rdParseKey(k);
-      if(p.q&&p.path===ap){ const x=await RD_IDB.get('cache',k); const c=x?rdGetRel(x.val,R.slice(n)):null; if(c!==null) return c; }
-    }
-  }
-  return null;
-}
-function rdOverlay(val,path,q){
-  const R=rdSegs(path); let v=(val===undefined?null:val);
-  for(const op of rdPending) v=rdApplyOp(v,R,op);
-  return q?rdFilter(v,q):v;
-}
-
-const rdReady=(async()=>{
-  try{ rdPending=(await RD_IDB.all('outbox')).sort((a,b)=>a.id-b.id); rdFailed=await RD_IDB.all('failed'); }catch(e){ console.warn('IndexedDB tidak tersedia', e); }
-})();
-
-async function rdReadOnce(path,q){
-  await rdReady; path=rdPath(path);
-  let val=null, dariServer=false;
-  if(rdIsOnline()){
-    try{
-      const r0=path?fdb.ref(path):fdb.ref();
-      const snap=await rdTimeout((q?r0.orderByChild(q.field).equalTo(q.val):r0).once('value'), 8000);
-      val=snap.val(); dariServer=true;
-      try{ await rdCachePut(path,q,val); }catch(e){}
-    }catch(e){ if(!rdIsNetErr(e)) throw e; }
-  }
-  if(!dariServer){ try{ val=await rdCacheGet(path,q); }catch(e){ val=null; } }
-  return rdOverlay(val,path,q);
-}
-
-/* ---- Antrean tulis & sinkron ---- */
-async function rdEnqueue(type,path,value){
-  await rdReady;
-  const op={type,path:rdPath(path),value:rdClone(value),ts:Date.now(),uid:rdCurUid()};
-  try{ await rdCacheApply(op); }catch(e){}
-  op.id=await RD_IDB.add('outbox',op);
-  rdPending.push(op); rdUpdateNet();
-  if(rdIsOnline()){
-    await rdFlush();
-    const r=rdResults.get(op.id); rdResults.delete(op.id);
-    if(r&&r!==true) throw r;
-  }
-}
-async function rdEnsureAuth(){
-  if(auth.currentUser) return true;
-  if(!offlineSession) return false;
-  try{ await auth.signInWithEmailAndPassword(offlineSession.email, offlineSession.password); rdNeedReauth=false; return true; }
-  catch(e){ if(!rdIsNetErr(e)&&e.code!=='auth/network-request-failed'){ rdNeedReauth=true; rdUpdateNet(); } return false; }
-}
-let rdFlushing=null;
-function rdFlush(){
-  if(rdFlushing) return rdFlushing;
-  rdFlushing=(async()=>{
-    try{
-      await rdReady;
-      if(!rdIsOnline()||!rdPending.length) return;
-      await rdEnsureAuth();
-      const uidNow=auth.currentUser?auth.currentUser.uid:null, tried=new Set();
-      let stop=false;
-      while(!stop){
-        const op=rdPending.find(o=>!tried.has(o.id)&&(!o.uid||o.uid===uidNow));
-        if(!op) break;
-        tried.add(op.id);
-        try{
-          const r=op.path?fdb.ref(op.path):fdb.ref();
-          const p=op.type==='set'?r.set(op.value):op.type==='update'?r.update(op.value):r.remove();
-          await rdTimeout(p,10000);
-          await RD_IDB.del('outbox',op.id);
-          rdPending=rdPending.filter(x=>x.id!==op.id); rdResults.set(op.id,true);
-        }catch(e){
-          if(rdIsNetErr(e)){ stop=true; break; }
-          await RD_IDB.del('outbox',op.id);
-          rdPending=rdPending.filter(x=>x.id!==op.id);
-          const rec={path:op.path,type:op.type,error:String((e&&e.message)||e),at:Date.now()};
-          try{ await RD_IDB.add('failed',rec); }catch(_){}
-          rdFailed.push(rec); rdResults.set(op.id,e);
-          try{ await RD_IDB.del('cache',rdKey(op.path,null)); }catch(_){}
-        }
-        rdUpdateNet();
-      }
-    }finally{ rdFlushing=null; rdUpdateNet(); }
-  })();
-  return rdFlushing;
-}
-
-/* ---- Indikator status ---- */
-function rdChip(){
-  let c=document.getElementById('rd-net-chip');
-  if(!c&&document.body){
-    c=document.createElement('div'); c.id='rd-net-chip';
-    c.style.cssText='position:fixed;left:12px;bottom:12px;z-index:99999;padding:6px 12px;border-radius:999px;font:600 12px/1.3 system-ui,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);display:none;max-width:80vw';
-    c.addEventListener('click',rdShowFailed);
-    const st=document.createElement('style'); st.textContent='@media print{#rd-net-chip{display:none!important}}';
-    document.head.appendChild(st); document.body.appendChild(c);
-  }
-  return c;
-}
-function rdUpdateNet(){
-  const c=rdChip(); if(!c) return;
-  const off=!rdIsOnline(), n=rdPending.length, f=rdFailed.length;
-  let t='', bg='';
-  if(rdNeedReauth&&n){ t='⚠ Login ulang diperlukan agar '+n+' perubahan terkirim'; bg='#b45309'; }
-  else if(f){ t='⚠ '+f+' perubahan ditolak server — klik untuk melihat'; bg='#b91c1c'; }
-  else if(off){ t='● Offline — '+(n?n+' perubahan menunggu sinkron':'data tersimpan di komputer'); bg='#475569'; }
-  else if(n){ t='↻ Menyinkronkan '+n+' perubahan…'; bg='#0f766e'; }
-  c.style.display=t?'block':'none'; c.textContent=t; c.style.background=bg; c.style.color='#fff'; c.style.cursor=f?'pointer':'default';
-}
-async function rdShowFailed(){
-  if(!rdFailed.length) return;
-  const msg=rdFailed.slice(0,10).map(x=>'• '+x.path+' — '+x.error).join('\n')+(rdFailed.length>10?'\n… dan '+(rdFailed.length-10)+' lainnya':'');
-  if(confirm('Perubahan berikut ditolak server (mungkin karena hak akses atau data sudah berubah):\n\n'+msg+'\n\nTutup dan hapus daftar ini?')){
-    try{ await RD_IDB.clear('failed'); }catch(e){}
-    rdFailed=[]; rdUpdateNet();
-  }
-}
-
-/* ---- Unduh data sekolah ke komputer setelah login online ---- */
-let rdPrefetching=false;
-async function rdPrefetch(user){
-  if(rdPrefetching||!rdIsOnline()||!user) return;
-  rdPrefetching=true;
-  try{
-    const sid=user.sekolahId, uidU=user.uid, paths=['users/'+uidU];
-    if(sid){
-      ['sekolah','kelas','mapel','pengampu','nilai','capaian','rapor','ortu','biodata','notifikasi'].forEach(n=>paths.push(n+'/'+sid));
-      ['rapor','ortu','biodata'].forEach(n=>paths.push(n+'/'+sid+'/'+uidU));
-      try{ await rdReadOnce('users',{field:'sekolahId',val:sid}); }catch(e){}
-    } else paths.push('sekolah');
-    for(const p of paths){ if(!rdIsOnline()) break; try{ await rdReadOnce(p,null); }catch(e){} }
-  } finally { rdPrefetching=false; }
-}
-
-/* ---- Login offline ---- */
-const rdHex=b=>Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,'0')).join('');
-const rdUnhex=h=>new Uint8Array((String(h).match(/../g)||[]).map(x=>parseInt(x,16)));
-async function rdPbkdf2(pw,salt,it){
-  const k=await crypto.subtle.importKey('raw',new TextEncoder().encode(pw),'PBKDF2',false,['deriveBits']);
-  return rdHex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:it},k,256));
-}
-async function rdSaveCred(email,pw,uid){
-  try{
-    const salt=crypto.getRandomValues(new Uint8Array(16)), it=150000;
-    localStorage.setItem('rd_oc_'+String(email).trim().toLowerCase(), JSON.stringify({uid,salt:rdHex(salt),it,hash:await rdPbkdf2(pw,salt,it),at:Date.now()}));
-  }catch(e){}
-}
-async function rdLoginOffline(email,password,expectedRole){
-  const fail=m=>({ok:false,msg:m});
-  let rec=null; try{ rec=JSON.parse(localStorage.getItem('rd_oc_'+String(email).trim().toLowerCase())||'null'); }catch(e){}
-  if(!rec) return fail('Tidak ada koneksi internet. Login offline hanya bisa untuk akun yang pernah login online di komputer ini.');
-  if(Date.now()-rec.at>OFFLINE_LOGIN_MAX_HARI*86400000) return fail('Login offline sudah kedaluwarsa ('+OFFLINE_LOGIN_MAX_HARI+' hari). Sambungkan internet lalu masuk lagi.');
-  let h=''; try{ h=await rdPbkdf2(password,rdUnhex(rec.salt),rec.it); }catch(e){ return fail('Login offline tidak tersedia di perangkat ini.'); }
-  if(h!==rec.hash) return fail('Kata sandi salah.');
-  let profile=null; try{ profile=(await db.ref('users/'+rec.uid).once('value')).val(); }catch(e){}
-  if(!profile) return fail('Data akun belum tersimpan di komputer ini. Sambungkan internet lalu masuk lagi.');
-  if(!profile.roles||!profile.roles[expectedRole]) return fail('Akun ini tidak memiliki peran "'+ROLES[expectedRole].label+'".');
-  if(['pending','nonaktif','ditolak'].includes(profile.status)) return fail('Akun tidak aktif atau menunggu aktivasi. Sambungkan internet untuk memeriksa status terbaru.');
-  const em=String(email).trim();
-  state.user=Object.assign({uid:rec.uid,email:em},profile);
-  state.tab=null; state.semesterView=null;
-  offlineSession={uid:rec.uid,email:em,password};
-  setActiveRole(rec.uid,expectedRole);
-  if(state.user.sekolahId){ try{ state.sekolahData=(await db.ref('sekolah/'+state.user.sekolahId).once('value')).val(); }catch(e){} }
-  state.loading=false; render(); rdUpdateNet();
-  return {ok:true};
-}
-
-/* ---- Pembungkus db.ref(...) dengan API yang sama dengan Firebase ---- */
-class RdSnap{
-  constructor(path,val){ this._p=rdPath(path); this._v=(val===undefined?null:val); this.key=rdSegs(path).slice(-1)[0]||null; }
-  val(){ return this._v; }
-  exists(){ return this._v!==null; }
-  hasChildren(){ return !!this._v&&typeof this._v==='object'&&Object.keys(this._v).length>0; }
-  numChildren(){ return this.hasChildren()?Object.keys(this._v).length:0; }
-  child(p){ return new RdSnap(this._p+'/'+rdPath(p), rdGetRel(this._v,rdSegs(p))); }
-  forEach(cb){ if(this.hasChildren()){ for(const k of Object.keys(this._v)){ if(cb(new RdSnap(this._p+'/'+k,this._v[k]))===true) return true; } } return false; }
-}
-class RdQuery{
-  constructor(path,field,v){ this.p=path; this.f=field; this.v=v; }
-  equalTo(v){ return new RdQuery(this.p,this.f,v); }
-  once(){ return rdReadOnce(this.p,{field:this.f,val:this.v}).then(v=>new RdSnap(this.p,v)); }
-  get(){ return this.once(); }
-}
-class RdRef{
-  constructor(path){ this.path=rdPath(path); this.key=rdSegs(path).slice(-1)[0]||null; }
-  child(p){ return new RdRef(this.path+'/'+rdPath(p)); }
-  once(){ return rdReadOnce(this.path,null).then(v=>new RdSnap(this.path,v)); }
-  get(){ return this.once(); }
-  orderByChild(f){ return new RdQuery(this.path,f); }
-  set(v){ return rdEnqueue('set',this.path,v); }
-  update(v){ return rdEnqueue('update',this.path,v); }
-  remove(){ return rdEnqueue('remove',this.path,null); }
-  push(v){
-    const k=(this.path?fdb.ref(this.path):fdb.ref()).push().key, r=new RdRef(this.path+'/'+k);
-    if(v!==undefined){ const p=r.set(v); r.then=(a,b)=>p.then(a,b); r.catch=(b)=>p.catch(b); }
-    return r;
-  }
-}
-const db = { ref:(p)=>new RdRef(p) };
-
-fdb.ref('.info/connected').on('value',s=>{ rdConn=!!s.val(); rdUpdateNet(); if(rdConn) rdFlush(); });
-window.addEventListener('online',()=>{ rdUpdateNet(); rdFlush(); if(typeof state!=='undefined'&&state.user) rdPrefetch(state.user); });
-window.addEventListener('offline',rdUpdateNet);
-setInterval(()=>{ if(rdPending.length) rdFlush(); },15000);
-if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',rdUpdateNet); else rdUpdateNet();
-
+const db = app.database();
 /* Database milik app sekunder: dipakai saat pendaftaran mandiri, agar penulisan data
    berjalan atas nama akun yang baru dibuat tanpa mengganggu sesi di tab utama. */
 const secondaryDb = secondaryApp.database();
@@ -625,7 +283,7 @@ const APP_LOGO = document.getElementById('app-favicon').getAttribute('href');
 /* PENTING: samakan angka ini dengan field "version" di package.json setiap kali merilis
    pembaruan aplikasi desktop. Saat dibungkus dengan Electron (lihat main.js/preload.js),
    nilai ini otomatis disinkronkan dari package.json lewat window.desktopApp.getVersion(). */
-let APP_VERSION = '2.1.3';
+let APP_VERSION = '2.1.2';
 if(window.desktopApp && typeof window.desktopApp.getVersion === 'function'){
   window.desktopApp.getVersion().then(v=>{ if(v) APP_VERSION = v; });
 }
@@ -968,16 +626,12 @@ function switchActiveRole(role){
 let sedangMembuatAkunSendiri = false;
 async function handleAuthUser(fbUser){
   if(sedangMembuatAkunSendiri) return;
-  if(fbUser && offlineSession && state.user && state.user.uid===fbUser.uid){ offlineSession=null; rdNeedReauth=false; rdFlush(); return; }
   if(fbUser){
     try{
       const snap = await db.ref('users/'+fbUser.uid).once('value');
       const profile = snap.val();
       const availableRoles = profile ? Object.keys(profile.roles||{}).filter(r=>profile.roles[r]) : [];
-      if(!profile && !rdIsOnline()){
-        toast('Anda offline dan data akun belum tersimpan di komputer ini. Sambungkan internet lalu masuk lagi.', 'err');
-        state.user = null;
-      } else if(!profile || availableRoles.length===0){
+      if(!profile || availableRoles.length===0){
         toast('Akun tidak memiliki profil data/peran. Hubungi admin.', 'err');
         await auth.signOut();
         state.user = null;
@@ -992,7 +646,6 @@ async function handleAuthUser(fbUser){
           const sSnap = await db.ref('sekolah/'+state.user.sekolahId).once('value');
           state.sekolahData = sSnap.val();
         }
-        rdFlush(); rdPrefetch(state.user);
       }
     } catch(e){
       console.error(e);
@@ -1028,14 +681,8 @@ async function doLogin(email, password, expectedRole){
       return false;
     }
     setActiveRole(cred.user.uid, expectedRole);
-    rdSaveCred(email, password, cred.user.uid);
     return true;
   } catch(e){
-    if(e && (e.code==='auth/network-request-failed' || !navigator.onLine)){
-      const r = await rdLoginOffline(email, password, expectedRole);
-      if(r.ok) return true;
-      toast(r.msg, 'err'); return false;
-    }
     toast(friendlyAuthError(e), 'err');
     return false;
   }
@@ -1049,14 +696,11 @@ function friendlyAuthError(e){
     'auth/too-many-requests':'Terlalu banyak percobaan. Coba lagi nanti.',
     'auth/email-already-in-use':'Email sudah terdaftar.',
     'auth/weak-password':'Kata sandi minimal 6 karakter.',
-    'auth/network-request-failed':'Tidak ada koneksi internet. Fitur ini hanya bisa dipakai saat online.',
   };
   return map[e.code] || ('Terjadi kesalahan: ' + e.message);
 }
 async function doLogout(){
-  const wasOffline = !!offlineSession; offlineSession = null;
   await auth.signOut();
-  if(wasOffline && !auth.currentUser){ state.user = null; state.sekolahData = null; render(); }
   toast('Anda telah keluar.');
 }
 
@@ -2278,7 +1922,7 @@ function renderLogin(){
         <div class="seal seal-anim ${L.sealLogo}"><img class="${L.sealImg}" src="${APP_LOGO}" alt="Logo"></div>
         <div>
           <div class="${L.leftBrandName}">Rapor Digital</div>
-          <div class="${L.leftBrandSub}">Sistem Akademik SDN Tanjung</div>
+          <div class="${L.leftBrandSub}">Sistem Akademik Sekolah</div>
         </div>
       </div>
       <div class="reveal r1 ${L.leftVer}">v${APP_VERSION}</div>
