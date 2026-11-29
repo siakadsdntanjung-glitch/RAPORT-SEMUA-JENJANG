@@ -11,6 +11,7 @@
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-database-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <style>
   :root{
     --maroon:#6B1E23;
@@ -166,7 +167,10 @@
   #print-area .pv-judul{break-after:avoid;page-break-after:avoid;}
   #print-area tr{break-inside:avoid;page-break-inside:avoid;}
   #print-area thead{display:table-header-group;}
-  .pv-kertas{width:var(--pw,210mm);margin:0 auto;background:#fff;box-shadow:0 6px 28px rgba(0,0,0,.45);box-sizing:border-box;padding:15mm;min-height:var(--ph,297mm);}
+  .pv-pemisah{position:absolute;left:0;right:0;height:0;border-top:2px dashed #d33;z-index:5;pointer-events:none;}
+  .pv-pemisah span{position:absolute;right:6px;top:-10px;background:#fff;color:#d33;font:600 11px Inter,Arial,sans-serif;padding:0 8px;border-radius:8px;}
+  #print-area.tanpa-garis .pv-pemisah{display:none;}
+  .pv-kertas{position:relative;width:var(--pw,210mm);margin:0 auto;background:#fff;box-shadow:0 6px 28px rgba(0,0,0,.45);box-sizing:border-box;padding:15mm;min-height:var(--ph,297mm);}
   #pv-bar{position:fixed;left:0;right:0;top:0;z-index:9999;display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap;padding:10px 20px;background:linear-gradient(180deg,#14233b,#0c1626);color:#fff;box-shadow:0 2px 12px rgba(0,0,0,.35);}
   #pv-bar label{display:flex;align-items:center;gap:6px;font-size:12.5px;}
   #pv-bar select,#pv-bar input[type=date]{padding:5px 8px;border-radius:6px;border:1px solid #cfd4dc;background:#fff;color:#111;font-size:12.5px;font-family:inherit;}
@@ -182,6 +186,7 @@
     .no-print{display:none !important;}
     #pv-bar{display:none !important;}
     #print-area.preview{position:absolute !important;top:0 !important;bottom:auto !important;left:0 !important;right:auto !important;width:100% !important;padding:0 !important;background:none !important;overflow:visible !important;}
+    #print-area .pv-pemisah{display:none !important;}
     #print-area .pv-kertas{width:auto !important;min-height:0 !important;padding:0 !important;margin:0 !important;box-shadow:none !important;}
   }
 
@@ -276,7 +281,7 @@ const APP_LOGO = document.getElementById('app-favicon').getAttribute('href');
 /* PENTING: samakan angka ini dengan field "version" di package.json setiap kali merilis
    pembaruan aplikasi desktop. Saat dibungkus dengan Electron (lihat main.js/preload.js),
    nilai ini otomatis disinkronkan dari package.json lewat window.desktopApp.getVersion(). */
-let APP_VERSION = '2.1.1';
+let APP_VERSION = '2.1.2';
 if(window.desktopApp && typeof window.desktopApp.getVersion === 'function'){
   window.desktopApp.getVersion().then(v=>{ if(v) APP_VERSION = v; });
 }
@@ -423,6 +428,50 @@ function iconPrint(){return `<svg width="15" height="15" viewBox="0 0 24 24" fil
 function iconLock(){return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>`;}
 function iconUpload(){return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`;}
 function iconDownload(){return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`;}
+function iconSearch(){return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;}
+
+/* ===================== PENCARIAN SISWA (sisi klien) ===================== */
+/* Kotak cari + penyaring baris tabel. Setiap baris <tr> yang ingin bisa dicari diberi
+   atribut data-cari="${cariAttr(nis, nama, ...)}". Pencarian tidak peka huruf besar/kecil,
+   dan beberapa kata dicocokkan sekaligus (mis. "budi 7a"). */
+function searchBoxHtml(id, placeholder){
+  return `<div style="position:relative;flex:1;min-width:220px;max-width:380px;">
+    <span style="position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--text-soft);display:flex;pointer-events:none;">${iconSearch()}</span>
+    <input id="${id}" type="search" class="box-input" autocomplete="off" placeholder="${escHtml(placeholder)}" style="padding-left:34px;">
+  </div>`;
+}
+function cariAttr(){
+  return escHtml(Array.from(arguments).map(p=> String(p==null?'':p)).join(' ').toLowerCase());
+}
+function bindSearch(inputId, root){
+  const inp = el(inputId);
+  if(!inp || !root) return;
+  inp.addEventListener('input', ()=>{
+    const tokens = inp.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = root.querySelectorAll('tbody tr[data-cari]');
+    let tampil = 0;
+    rows.forEach(tr=>{
+      const cocok = tokens.every(t=> (tr.dataset.cari||'').includes(t));
+      tr.style.display = cocok ? '' : 'none';
+      if(cocok) tampil++;
+    });
+    let info = root.querySelector('tr.cari-kosong');
+    if(rows.length && !tampil){
+      if(!info){
+        const kolom = root.querySelectorAll('thead th').length || 1;
+        info = document.createElement('tr');
+        info.className = 'cari-kosong';
+        info.innerHTML = `<td colspan="${kolom}" style="text-align:center;padding:22px;color:var(--text-soft);">Tidak ada siswa yang cocok dengan pencarian.</td>`;
+        root.querySelector('tbody').appendChild(info);
+      }
+    } else if(info){
+      info.remove();
+    }
+  });
+}
+function toolbarCariHtml(id, placeholder){
+  return `<div style="margin-bottom:14px;display:flex;gap:10px;flex-wrap:wrap;">${searchBoxHtml(id, placeholder)}</div>`;
+}
 
 const el = id => document.getElementById(id);
 const $app = () => el('app');
@@ -741,116 +790,618 @@ function renderImportSummary(container, results){
       </table></div>` : ''}`;
 }
 
-/* Import Siswa dari file CSV. Kolom: nis,nama,email,password,kelas (nama kelas harus sama persis) */
+/* ===================== IMPORT SISWA DARI EXCEL (.xlsx) =====================
+   Isian import dibuat SAMA dengan input manual di panel Admin Sekolah:
+   - Akun        : NIS, Nama Lengkap, Nama Panggilan, Email, Kata Sandi Awal, Kelas
+   - Biodata     : NISN, tempat/tanggal lahir, jenis kelamin, agama, status keluarga, dst. (node "biodata")
+   - Orang Tua   : ayah, ibu, wali, alamat, telepon (node "ortu")
+   Batas panjang, pilihan (dropdown) dan aturan wajib-isi mengikuti form manual & Firebase Rules.
+   File CSV lama (nis,nama,email,password,kelas) tetap bisa dibaca. */
+const OPSI_SISWA = {
+  jenisKelamin: ['Laki-laki','Perempuan'],
+  agama: ['Islam','Kristen','Katolik','Hindu','Buddha','Konghucu','Kepercayaan'],
+  statusKeluarga: ['Anak Kandung','Anak Tiri','Anak Angkat','Lainnya']
+};
+/* k = kunci internal, j = judul kolom di Excel, t = tujuan simpan (user/bio/ortu), f = nama field di database bila beda dari k */
+const KOLOM_SISWA = [
+  {k:'nis', j:'NIS', t:'user', max:30, w:14},
+  {k:'nama', j:'Nama Lengkap', req:true, t:'user', max:100, w:30},
+  {k:'namaPanggilan', j:'Nama Panggilan', t:'user', max:50, w:16},
+  {k:'email', j:'Email', req:true, t:'user', w:30},
+  {k:'password', j:'Kata Sandi Awal', req:true, t:'user', w:18},
+  {k:'kelas', j:'Kelas', req:true, t:'user', w:12},
+  {k:'nisn', j:'NISN', t:'bio', max:30, w:16},
+  {k:'tempatLahir', j:'Tempat Lahir', t:'bio', max:80, w:18},
+  {k:'tanggalLahir', j:'Tanggal Lahir', t:'bio', tgl:true, w:14},
+  {k:'jenisKelamin', j:'Jenis Kelamin', t:'bio', max:20, opsi:'jenisKelamin', w:15},
+  {k:'agama', j:'Agama', t:'bio', max:30, opsi:'agama', w:14},
+  {k:'statusKeluarga', j:'Status dalam Keluarga', t:'bio', max:30, opsi:'statusKeluarga', w:20},
+  {k:'anakKe', j:'Anak ke', t:'bio', max:40, w:14},
+  {k:'noTelp', j:'No. Telepon Siswa', t:'bio', max:30, w:18},
+  {k:'alamat', j:'Alamat Siswa', t:'bio', max:200, w:34},
+  {k:'sekolahAsal', j:'Sekolah Asal', t:'bio', max:100, w:24},
+  {k:'diterimaDiKelas', j:'Diterima di Kelas', t:'bio', max:40, w:16},
+  {k:'tglDiterima', j:'Tanggal Diterima', t:'bio', tgl:true, w:16},
+  {k:'namaAyah', j:'Nama Ayah', t:'ortu', max:100, w:24},
+  {k:'namaIbu', j:'Nama Ibu', t:'ortu', max:100, w:24},
+  {k:'pendidikanAyah', j:'Pendidikan Ayah', t:'ortu', max:60, w:16},
+  {k:'pendidikanIbu', j:'Pendidikan Ibu', t:'ortu', max:60, w:16},
+  {k:'pekerjaanAyah', j:'Pekerjaan Ayah', t:'ortu', max:80, w:18},
+  {k:'pekerjaanIbu', j:'Pekerjaan Ibu', t:'ortu', max:80, w:18},
+  {k:'noHp', j:'No. HP Orang Tua', t:'ortu', max:30, w:18},
+  {k:'alamatOrtu', f:'alamat', j:'Alamat Orang Tua', t:'ortu', max:200, w:34},
+  {k:'namaWali', j:'Nama Wali', t:'ortu', max:100, w:22},
+  {k:'pekerjaanWali', j:'Pekerjaan Wali', t:'ortu', max:80, w:18},
+  {k:'noTelpWali', j:'No. Telepon Wali', t:'ortu', max:30, w:18},
+  {k:'alamatWali', j:'Alamat Wali', t:'ortu', max:200, w:34}
+];
+const ALIAS_KOLOM_SISWA = {
+  password:'password', katasandi:'password', sandi:'password',
+  panggilan:'namaPanggilan', nama:'nama', namasiswa:'nama',
+  alamat:'alamat', telepon:'noTelp', nohp:'noHp', kelas:'kelas', email:'email', nis:'nis'
+};
+let _petaKolomSiswa = null;
+function _normHeader(s){ return String(s==null?'':s).toLowerCase().replace(/[^a-z0-9]/g,''); }
+function kunciKolomSiswa(h){
+  const n = _normHeader(h);
+  if(!n) return null;
+  if(!_petaKolomSiswa){
+    _petaKolomSiswa = Object.assign({}, ALIAS_KOLOM_SISWA);
+    KOLOM_SISWA.forEach(c=>{ _petaKolomSiswa[_normHeader(c.k)] = c.k; _petaKolomSiswa[_normHeader(c.j)] = c.k; });
+  }
+  return _petaKolomSiswa[n] || null;
+}
+function _p2(n){ return (n<10?'0':'')+n; }
+/* Terima dd/mm/yyyy, dd-mm-yyyy, dd.mm.yyyy atau yyyy-mm-dd; keluarkan yyyy-mm-dd (sama dengan <input type="date"> pada form manual). */
+function normTanggalSiswa(v){
+  v = String(v==null?'':v).trim();
+  if(!v) return {val:''};
+  let y, mo, d, m;
+  if((m = v.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))){ y=+m[1]; mo=+m[2]; d=+m[3]; }
+  else if((m = v.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/))){ d=+m[1]; mo=+m[2]; y=+m[3]; }
+  else return {salah:true};
+  const dt = new Date(Date.UTC(y, mo-1, d));
+  if(dt.getUTCFullYear()!==y || dt.getUTCMonth()!==mo-1 || dt.getUTCDate()!==d) return {salah:true};
+  return {val: y+'-'+_p2(mo)+'-'+_p2(d)};
+}
+/* Periksa satu baris. Mengembalikan {err:[], warn:[], user, bio, ortu}. Tidak menulis apa pun ke database. */
+function validasiBarisSiswa(row, ctx){
+  const err = [], warn = [], kosong = [];
+  const user = {}, bio = {}, ortu = {};
+  // Email yang sudah terdaftar di sekolah ini -> data siswa tersebut diperbarui (bukan ditolak).
+  const adaE = ctx.emailAda.get(String(row.email==null?'':row.email).trim().toLowerCase()) || null;
+  const adaSiswa = (adaE && adaE.u.roles && adaE.u.roles.siswa) ? adaE : null;
+  KOLOM_SISWA.forEach(c=>{
+    let v = row[c.k]==null ? '' : String(row[c.k]);
+    if(c.k!=='password') v = v.trim();
+    if(c.req && !v.trim() && !(adaE && c.k==='password')) kosong.push(c.j);
+    if(!v.trim()) return;
+    if(c.max && v.length>c.max){ err.push(c.j+' terlalu panjang (maks '+c.max+' karakter)'); return; }
+    if(c.opsi){
+      const cocok = OPSI_SISWA[c.opsi].find(o=>o.toLowerCase()===v.toLowerCase());
+      if(!cocok){ err.push(c.j+' harus salah satu dari: '+OPSI_SISWA[c.opsi].join(', ')); return; }
+      v = cocok;
+    }
+    if(c.tgl){
+      const t = normTanggalSiswa(v);
+      if(t.salah){ err.push(c.j+' tidak valid ("'+v+'") — tulis dengan format yyyy-mm-dd, mis. 2012-03-15'); return; }
+      v = t.val;
+    }
+    const nm = c.f || c.k;
+    if(c.t==='bio') bio[nm] = v; else if(c.t==='ortu') ortu[nm] = v; else user[c.k] = v;
+  });
+  if(kosong.length) err.push('Kolom wajib kosong: '+kosong.join(', '));
+  if(user.email){
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email)) err.push('Format email tidak valid ("'+user.email+'")');
+    else {
+      const e = user.email.toLowerCase();
+      if(adaE && !adaSiswa) err.push('Email dipakai oleh akun lain (bukan siswa) di sekolah ini');
+      else if(ctx.emailFile.has(e)) err.push('Email sama dengan yang dipakai di baris '+ctx.emailFile.get(e));
+    }
+  }
+  if(!adaE && user.password && user.password.length<6) err.push('Kata sandi minimal 6 karakter');
+  if(adaSiswa) warn.push('Email sudah terdaftar — data siswa yang ada akan diperbarui (kata sandi tidak diubah)');
+  let kelasId = null;
+  if(user.kelas){
+    const ids = ctx.kelasByName[user.kelas.toLowerCase()] || [];
+    if(!ids.length) err.push('Nama kelas "'+user.kelas+'" tidak ditemukan — pilih dari sheet "Daftar Kelas"');
+    else if(ids.length>1) err.push('Ada lebih dari satu kelas bernama "'+user.kelas+'" — nama kelas ambigu');
+    else kelasId = ids[0];
+  }
+  if(user.nis){
+    if(ctx.nisAda.has(user.nis) && !(adaSiswa && String(adaSiswa.u.nis||'')===user.nis)) warn.push('NIS '+user.nis+' sudah dipakai siswa lain di sekolah ini');
+    else if(ctx.nisFile.has(user.nis)) warn.push('NIS '+user.nis+' sama dengan baris '+ctx.nisFile.get(user.nis));
+  }
+  return {
+    err, warn, bio, ortu, ada: adaSiswa,
+    user: { nama:user.nama||'', email:user.email||'', password:user.password||'', nis:user.nis||'', namaPanggilan:user.namaPanggilan||'', kelasId }
+  };
+}
+/* Ambil teks dari satu sel Excel (angka, teks, tanggal, rumus, hyperlink email). */
+function nilaiSelExcel(c){
+  const v = c.value;
+  if(v===null || v===undefined) return '';
+  if(v instanceof Date) return v.getUTCFullYear()+'-'+_p2(v.getUTCMonth()+1)+'-'+_p2(v.getUTCDate());
+  return String(c.text==null ? '' : c.text).trim();
+}
+/* Baca file .xlsx atau .csv -> {rows:[{_baris, ...kunci}], kurang:[judul kolom wajib yang tidak ada]} */
+async function bacaFileSiswa(file){
+  const nama = (file.name||'').toLowerCase();
+  const rows = []; const ada = new Set();
+  if(/\.csv$/.test(nama)){
+    const {header, rows:r} = parseCSV(await file.text());
+    const kunci = header.map(kunciKolomSiswa);
+    kunci.forEach(k=>{ if(k) ada.add(k); });
+    r.forEach((o,i)=>{
+      const row = {_baris:i+2}; let isi = false;
+      header.forEach((h,ix)=>{ if(!kunci[ix]) return; const v = (o[h]||'').trim(); row[kunci[ix]] = v; if(v) isi = true; });
+      if(isi) rows.push(row);
+    });
+  } else {
+    if(typeof ExcelJS==='undefined') throw new Error('Pustaka Excel belum termuat. Pastikan komputer terhubung ke internet, lalu muat ulang aplikasi.');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const ws = wb.getWorksheet('Data Siswa') || wb.worksheets[0];
+    if(!ws) throw new Error('File Excel tidak berisi lembar kerja.');
+    const kolom = {};
+    ws.getRow(1).eachCell({includeEmpty:false}, (c, no)=>{ const k = kunciKolomSiswa(nilaiSelExcel(c)); if(k){ kolom[no] = k; ada.add(k); } });
+    const total = ws.rowCount;
+    for(let r=2; r<=total; r++){
+      const rw = ws.getRow(r); const row = {_baris:r}; let isi = false;
+      Object.keys(kolom).forEach(no=>{ const v = nilaiSelExcel(rw.getCell(+no)); row[kolom[no]] = v; if(v) isi = true; });
+      if(isi) rows.push(row);
+    }
+  }
+  const kurang = KOLOM_SISWA.filter(c=>c.req && !ada.has(c.k)).map(c=>c.j);
+  return {rows, kurang};
+}
+function downloadBlobFile(filename, blob){
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.appendChild(link); link.click(); link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href), 4000);
+}
+/* Buat & unduh template Excel: judul kolom = isian input manual, dropdown Kelas/Jenis Kelamin/Agama/Status,
+   kolom berformat teks (angka 0 di depan NIS/NISN/telepon tidak hilang), plus sheet Petunjuk & Daftar Kelas. */
+async function unduhTemplateSiswa(kelas){
+  if(typeof ExcelJS==='undefined'){ toast('Pustaka Excel belum termuat. Periksa koneksi internet lalu muat ulang aplikasi.','err'); return; }
+  try{
+    const BARIS_MAKS = 501; // ruang untuk 500 siswa per file
+    const namaKelas = Object.values(kelas||{}).map(k=>k.nama||'').filter(Boolean).sort((a,b)=>a.localeCompare(b,'id',{numeric:true}));
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Data Siswa', {views:[{state:'frozen', ySplit:1}]});
+    const wp = wb.addWorksheet('Petunjuk');
+    const wk = wb.addWorksheet('Daftar Kelas');
+
+    // --- Daftar Kelas ---
+    wk.getCell('A1').value = 'Nama Kelas (harus sama persis)';
+    wk.getCell('A1').font = {bold:true};
+    namaKelas.forEach((n,i)=>{ const c = wk.getCell('A'+(i+2)); c.numFmt = '@'; c.value = n; });
+    wk.getColumn(1).width = 32;
+    const akhirKelas = Math.max(namaKelas.length+1, 2);
+
+    // --- Data Siswa ---
+    KOLOM_SISWA.forEach((c,i)=>{
+      const kol = ws.getColumn(i+1);
+      kol.width = c.w || 18;
+      const h = ws.getCell(1, i+1);
+      h.value = c.j + (c.req ? ' *' : '');
+      h.font = {bold:true, color:{argb:'FFFFFFFF'}};
+      h.fill = {type:'pattern', pattern:'solid', fgColor:{argb: c.req ? 'FF6B1E23' : 'FF7A7A7A'}};
+      h.alignment = {vertical:'middle', horizontal:'center', wrapText:true};
+      let dv = null;
+      if(c.k==='kelas') dv = {type:'list', allowBlank:true, formulae:["'Daftar Kelas'!$A$2:$A$"+akhirKelas], showErrorMessage:true, errorStyle:'stop', errorTitle:'Kelas tidak dikenal', error:'Pilih nama kelas dari daftar.'};
+      else if(c.opsi) dv = {type:'list', allowBlank:true, formulae:['"'+OPSI_SISWA[c.opsi].join(',')+'"'], showErrorMessage:true, errorStyle:'stop', errorTitle:'Pilihan tidak valid', error:'Pilih salah satu dari daftar.'};
+      else if(c.tgl) dv = {type:'textLength', operator:'lessThanOrEqual', allowBlank:true, formulae:[10], showInputMessage:true, promptTitle:c.j, prompt:'Format yyyy-mm-dd (sama dengan Dapodik), mis. 2012-03-15', showErrorMessage:true, errorStyle:'stop', errorTitle:'Format tanggal', error:'Gunakan format yyyy-mm-dd.'};
+      for(let r=2; r<=BARIS_MAKS; r++){
+        const cell = ws.getCell(r, i+1);
+        cell.numFmt = '@';
+        if(dv) cell.dataValidation = dv;
+      }
+    });
+    ws.getRow(1).height = 34;
+
+    // --- Petunjuk ---
+    wp.getColumn(1).width = 120;
+    const baris = [
+      ['PETUNJUK PENGISIAN — IMPORT DATA SISWA', true],
+      ['', false],
+      ['1. Isi data pada sheet "Data Siswa" mulai baris 2. Jangan mengubah, menghapus, atau menambah kolom pada baris judul (baris 1).', false],
+      ['2. Kolom bertanda * wajib diisi: Nama Lengkap, Email, Kata Sandi Awal (minimal 6 karakter), dan Kelas. Kolom lain boleh dikosongkan.', false],
+      ['3. Kelas, Jenis Kelamin, Agama, dan Status dalam Keluarga dipilih dari daftar (dropdown). Nama kelas harus sama persis dengan sheet "Daftar Kelas".', false],
+      ['4. Tanggal (Tanggal Lahir, Tanggal Diterima) ditulis yyyy-mm-dd seperti hasil unduhan Dapodik (contoh 2012-03-15). Format dd/mm/yyyy juga masih dibaca.', false],
+      ['5. Kolom sudah berformat teks, sehingga angka 0 di depan NIS, NISN, dan nomor telepon tidak hilang.', false],
+      ['6. Batas panjang sama dengan input manual: Nama 100, Nama Panggilan 50, NIS/NISN 30, Alamat 200, dan seterusnya.', false],
+      ['7. Email tidak boleh sama dengan akun lain. Baris yang bermasalah dilewati dan alasannya ditampilkan; baris yang benar tetap diimpor.', false],
+      ['8. Kolom NIS sampai Kata Sandi Awal & Kelas = data akun; NISN sampai Tanggal Diterima = Biodata; Nama Ayah sampai Alamat Wali = Orang Tua / Wali (sama dengan tombol ikon orang pada daftar siswa).', false],
+      ['9. Maksimal 500 siswa per file. Untuk data lebih banyak, bagi menjadi beberapa file.', false],
+      ['', false],
+      ['CONTOH BARIS (salin ke sheet "Data Siswa", jangan lupa ganti isinya):', true]
+    ];
+    baris.forEach((b,i)=>{ const c = wp.getCell(i+1,1); c.value = b[0]; c.alignment = {wrapText:true, vertical:'top'}; if(b[1]) c.font = {bold:true}; });
+    const contoh = {nis:'1001', nama:'Budi Santoso', namaPanggilan:'Budi', email:'budi@contoh.sch.id', password:'rahasia123', kelas: namaKelas[0]||'7A',
+      nisn:'0012345678', tempatLahir:'Kabanjahe', tanggalLahir:'2012-03-15', jenisKelamin:'Laki-laki', agama:'Islam', statusKeluarga:'Anak Kandung', anakKe:'2 dari 3 bersaudara',
+      noTelp:'081200000000', alamat:'Jl. Contoh No. 1', sekolahAsal:'SD Negeri 1', diterimaDiKelas:'7A', tglDiterima:'2024-07-15',
+      namaAyah:'Santoso', namaIbu:'Sari', pendidikanAyah:'SMA', pendidikanIbu:'S1', pekerjaanAyah:'Petani', pekerjaanIbu:'Guru', noHp:'081200000001', alamatOrtu:'Jl. Contoh No. 1',
+      namaWali:'', pekerjaanWali:'', noTelpWali:'', alamatWali:''};
+    const r0 = baris.length + 2;
+    KOLOM_SISWA.forEach((c,i)=>{
+      const h = wp.getCell(r0, i+1); h.value = c.j; h.font = {bold:true}; h.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEFE7D8'}};
+      const v = wp.getCell(r0+1, i+1); v.numFmt = '@'; v.value = contoh[c.k] || '';
+      if(i>0) wp.getColumn(i+1).width = Math.max(c.w||18, 14);
+    });
+
+    wb.views = [{activeTab:0}];
+    const buf = await wb.xlsx.writeBuffer();
+    downloadBlobFile('template-import-siswa.xlsx', new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+  } catch(e){
+    console.error(e);
+    toast('Gagal membuat template Excel: '+(e.message||e), 'err');
+  }
+}
+function renderPratinjauImportSiswa(box, total, siap, bermasalah, peringatan, updCount){
+  const tabel = (judul, warna, items)=> items.length ? `
+    <div style="font-size:12.5px;font-weight:600;color:${warna};margin:12px 0 6px;">${judul}</div>
+    <div class="card scroll-x" style="max-height:170px;overflow-y:auto;">
+      <table class="ledger"><thead><tr><th>Baris</th><th>Keterangan</th></tr></thead>
+      <tbody>${items.map(x=>`<tr><td style="white-space:nowrap;">${escHtml(x.label)}</td><td style="color:${warna};">${escHtml(x.msg)}</td></tr>`).join('')}</tbody></table></div>` : '';
+  box.innerHTML = `
+    <div style="font-size:13.5px;">
+      <span style="color:var(--good);font-weight:600;">${siap} baris siap diimpor</span>${updCount? ` <span style="color:var(--text-soft);">(termasuk ${updCount} yang memperbarui akun yang sudah ada)</span>`:''}${bermasalah.length? ` · <span style="color:var(--bad);font-weight:600;">${bermasalah.length} baris akan dilewati</span>`:''}
+      <span style="color:var(--text-soft);"> (dari ${total} baris terbaca)</span>
+    </div>
+    ${tabel('Baris yang dilewati — perbaiki di file lalu unggah ulang jika ingin ikut diimpor', 'var(--bad)', bermasalah)}
+    ${tabel('Peringatan (tetap diimpor)', 'var(--text-soft)', peringatan)}`;
+}
+function renderHasilImportSiswa(box, hasil){
+  const ok = hasil.filter(r=>r.status==='ok').length;
+  const sebagian = hasil.filter(r=>r.status==='sebagian').length;
+  const upd = hasil.filter(r=>r.status==='diperbarui').length;
+  const gagal = hasil.filter(r=>r.status==='gagal');
+  const bermasalah = hasil.filter(r=>r.status==='sebagian' || r.status==='gagal');
+  box.innerHTML = `
+    <div style="font-size:13.5px;margin-bottom:10px;">
+      <span style="color:var(--good);font-weight:600;">${ok} akun baru dibuat</span>${upd? ` · <span style="color:var(--good);font-weight:600;">${upd} akun diperbarui</span>`:''}${sebagian? ` · <span style="color:var(--bad);font-weight:600;">${sebagian} akun dibuat tetapi data tambahan gagal</span>`:''}${gagal.length? ` · <span style="color:var(--bad);font-weight:600;">${gagal.length} gagal</span>`:''}
+    </div>
+    ${bermasalah.length? `<div class="card scroll-x" style="max-height:180px;overflow-y:auto;">
+      <table class="ledger"><thead><tr><th>Baris</th><th>Keterangan</th></tr></thead>
+      <tbody>${bermasalah.map(r=>`<tr><td style="white-space:nowrap;">${escHtml(r.label)}</td><td style="color:var(--bad);">${escHtml(r.msg)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+}
+
 function openImportSiswaModal(sid, kelas, onDone){
   openModal(`
     <div style="padding:26px;">
       <h3 style="margin:0 0 6px;font-size:17px;">Import Data Siswa</h3>
       <p style="color:var(--text-soft);font-size:12.5px;margin:0 0 16px;line-height:1.6;">
-        Unggah file CSV dengan kolom: <strong>nis, nama, email, password, kelas</strong>. Nilai kolom "kelas" harus sama persis dengan nama kelas yang sudah terdaftar.
+        Unduh template Excel, isi datanya, lalu unggah kembali. Isiannya sama dengan input manual: <strong>akun</strong> (NIS, nama, nama panggilan, email, kata sandi, kelas), <strong>biodata</strong>, dan <strong>orang tua / wali</strong>. Kolom bertanda * wajib diisi. Semua baris diperiksa dulu sebelum disimpan.
       </p>
-      <button id="dl-template-s" class="btn btn-outline btn-sm" style="margin-bottom:14px;">${iconDownload()} Unduh Template CSV</button>
-      <input type="file" id="f-file" accept=".csv,text/csv" class="box-input">
+      <button id="dl-template-s" class="btn btn-outline btn-sm" style="margin-bottom:14px;">${iconDownload()} Unduh Template Excel</button>
+      <input type="file" id="f-file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" class="box-input">
       <div id="import-preview" style="margin-top:14px;"></div>
       <div class="modal-footer-sticky">
         <button class="btn btn-outline btn-sm" onclick="closeModal()">Tutup</button>
         <button class="btn btn-primary btn-sm" id="proses-import-s" disabled>Proses Import</button>
       </div>
     </div>`);
-  el('dl-template-s').addEventListener('click', ()=> downloadTextFile('template-siswa.csv', 'nis,nama,email,password,kelas\n1001,Contoh Nama,contoh@sekolah.sch.id,rahasia123,'+(Object.values(kelas)[0]?.nama||'7A')));
-  let parsedRows = [];
+  el('dl-template-s').addEventListener('click', ()=> unduhTemplateSiswa(kelas));
+  const tombol = el('proses-import-s');
+  let siap = [];
   el('f-file').addEventListener('change', async (ev)=>{
     const file = ev.target.files[0];
-    el('proses-import-s').disabled = true;
+    tombol.disabled = true; siap = [];
     if(!file) return;
-    const text = await file.text();
-    const {rows} = parseCSV(text);
-    parsedRows = rows;
-    el('import-preview').innerHTML = rows.length?
-      `<p style="font-size:12.5px;color:var(--text-soft);">${rows.length} baris siap diimpor.</p>` :
-      `<p style="font-size:12.5px;color:var(--bad);">Tidak ada baris data yang terbaca.</p>`;
-    el('proses-import-s').disabled = !rows.length;
-  });
-  el('proses-import-s').addEventListener('click', async ()=>{
-    el('proses-import-s').disabled = true;
-    el('proses-import-s').textContent = 'Memproses...';
-    const kelasByName = {}; Object.entries(kelas).forEach(([id,k])=> kelasByName[(k.nama||'').toLowerCase()] = id);
-    const results = [];
-    for(let i=0;i<parsedRows.length;i++){
-      const row = parsedRows[i];
-      const label = 'Baris '+(i+2)+' ('+(row.nama||row.email||'-')+')';
-      try{
-        const missing = [];
-        if(!row.nama) missing.push('nama');
-        if(!row.email) missing.push('email');
-        if(!row.password) missing.push('password');
-        if(missing.length) throw new Error('Kolom kosong: '+missing.join(', ')+' (cek apakah file CSV memakai pemisah koma/titik-koma dengan benar)');
-        if(row.password.length<6) throw new Error('Kata sandi minimal 6 karakter');
-        const kelasId = row.kelas ? kelasByName[row.kelas.toLowerCase()] : null;
-        if(row.kelas && !kelasId) throw new Error('Nama kelas "'+row.kelas+'" tidak ditemukan');
-        await createManagedUser({nama:row.nama, email:row.email, password:row.password, roles:{siswa:true}, extra:{sekolahId:sid, kelasId: kelasId||null, nis: row.nis||''}});
-        results.push({ok:true, label});
-      } catch(e){ results.push({ok:false, label, msg: e.code ? friendlyAuthError(e) : e.message}); }
+    const box = el('import-preview');
+    box.innerHTML = `<p style="font-size:12.5px;color:var(--text-soft);">Membaca dan memeriksa file…</p>`;
+    try{
+      const {rows, kurang} = await bacaFileSiswa(file);
+      if(kurang.length) throw new Error('Kolom wajib tidak ditemukan pada baris judul: '+kurang.join(', ')+'. Gunakan template dari tombol "Unduh Template Excel".');
+      if(!rows.length) throw new Error('Tidak ada baris data yang terbaca. Isi data mulai dari baris 2.');
+      // Data yang sudah ada di sekolah ini (untuk mendeteksi email/NIS ganda)
+      const snap = await db.ref('users').orderByChild('sekolahId').equalTo(sid).once('value');
+      const ada = Object.values(snap.val()||{}).filter(u=>u.sekolahId===sid);
+      const emailMap = new Map();
+      Object.entries(snap.val()||{}).forEach(([uid,u])=>{ if(u.sekolahId===sid && u.email) emailMap.set(String(u.email).toLowerCase(), {uid, u}); });
+      const kelasByName = {};
+      Object.entries(kelas).forEach(([id,k])=>{ const n = (k.nama||'').trim().toLowerCase(); (kelasByName[n] = kelasByName[n] || []).push(id); });
+      const ctx = {
+        kelasByName,
+        emailAda: emailMap,
+        nisAda: new Set(ada.filter(u=>u.roles && u.roles.siswa && u.nis).map(u=>String(u.nis))),
+        emailFile: new Map(), nisFile: new Map()
+      };
+      const bermasalah = [], peringatan = [];
+      rows.forEach(row=>{
+        const v = validasiBarisSiswa(row, ctx);
+        const label = 'Baris '+row._baris+' ('+(row.nama||row.email||'-')+')';
+        v.warn.forEach(m=>peringatan.push({label, msg:m}));
+        if(v.err.length){ bermasalah.push({label, msg:v.err.join('; ')}); return; }
+        ctx.emailFile.set(v.user.email.toLowerCase(), row._baris);
+        if(v.user.nis) ctx.nisFile.set(v.user.nis, row._baris);
+        siap.push({label, user:v.user, bio:v.bio, ortu:v.ortu, ada:v.ada});
+      });
+      renderPratinjauImportSiswa(box, rows.length, siap.length, bermasalah, peringatan, siap.filter(x=>x.ada).length);
+      tombol.textContent = siap.length ? 'Proses Import ('+siap.length+' siswa)' : 'Proses Import';
+      tombol.disabled = !siap.length;
+    } catch(e){
+      console.error(e);
+      box.innerHTML = `<p style="font-size:12.5px;color:var(--bad);line-height:1.6;">${escHtml(e.message||String(e))}</p>`;
     }
-    el('proses-import-s').textContent = 'Proses Import';
-    renderImportSummary(el('import-preview'), results);
-    toast(results.filter(r=>r.ok).length+' siswa berhasil diimpor.');
+  });
+  tombol.addEventListener('click', async ()=>{
+    if(!siap.length) return;
+    tombol.disabled = true;
+    el('f-file').disabled = true;
+    const hasil = []; let taAktif = null;
+    for(let i=0;i<siap.length;i++){
+      const s = siap[i];
+      tombol.textContent = 'Memproses '+(i+1)+' / '+siap.length+'…';
+      try{
+        // Sama dengan form manual: akun + profil (nis, nama panggilan, kelas, indeks sekolahId_kelasId).
+        let uid;
+        if(s.ada){
+          // Email sudah terdaftar di sekolah ini: perbarui data siswa yang ada (kata sandi tidak diubah).
+          uid = s.ada.uid;
+          const lama = s.ada.u;
+          if(lama.kelasId && lama.kelasId !== s.user.kelasId){
+            // Sama dengan ubah kelas manual: simpan jejak kelas lama ke riwayatKelas.
+            const kInfo = kelas[lama.kelasId] || {};
+            if(taAktif===null){ try{ taAktif = (await db.ref('sekolah/'+sid+'/tahunAjaranAktif').once('value')).val() || ''; }catch(e){ console.error(e); taAktif = ''; } }
+            await db.ref('users/'+uid+'/riwayatKelas').push({ kelasId:lama.kelasId, kelasNama:kInfo.nama||'', tingkat:kInfo.tingkat||'', tahunAjaran:taAktif, waliKelasUid:kInfo.waliKelasUid||null, waliKelasNama:kInfo.waliKelasNama||null, selesai:Date.now() });
+          }
+          const upd = {nama:s.user.nama, kelasId:s.user.kelasId};
+          if(s.user.nis) upd.nis = s.user.nis;
+          if(s.user.namaPanggilan) upd.namaPanggilan = s.user.namaPanggilan;
+          await db.ref('users/'+uid).update(Object.assign(upd, kelasIndexPatch(sid, s.user.kelasId)));
+        } else {
+          uid = await createManagedUser({nama:s.user.nama, email:s.user.email, password:s.user.password, roles:{siswa:true},
+            extra:{sekolahId:sid, kelasId:s.user.kelasId, nis:s.user.nis, namaPanggilan:s.user.namaPanggilan}});
+        }
+        // Biodata & orang tua disimpan ke node terpisah seperti tombol "Biodata & Orang Tua".
+        const gagal = [];
+        if(Object.keys(s.bio).length){ try{ await db.ref('biodata/'+sid+'/'+uid)[s.ada?'update':'set'](s.bio); }catch(e){ console.error(e); gagal.push('biodata ('+pesanGagalSimpan(e)+')'); } }
+        if(Object.keys(s.ortu).length){ try{ await db.ref('ortu/'+sid+'/'+uid)[s.ada?'update':'set'](s.ortu); }catch(e){ console.error(e); gagal.push('data orang tua/wali ('+pesanGagalSimpan(e)+')'); } }
+        if(gagal.length) hasil.push({status:'sebagian', label:s.label, msg:(s.ada?'Data akun siswa sudah diperbarui':'Akun siswa sudah dibuat')+', tetapi '+gagal.join(' dan ')+'. Lengkapi lewat tombol ikon orang pada daftar siswa.'});
+        else hasil.push({status: s.ada ? 'diperbarui' : 'ok', label:s.label});
+      } catch(e){
+        hasil.push({status:'gagal', label:s.label, msg: e.code ? friendlyAuthError(e) : (e.message||String(e))});
+      }
+    }
+    tombol.textContent = 'Proses Import';
+    renderHasilImportSiswa(el('import-preview'), hasil);
+    const n = hasil.filter(r=>r.status!=='gagal').length;
+    toast(n+' siswa berhasil diimpor'+(n<hasil.length? ', '+(hasil.length-n)+' gagal.' : '.'), n? 'ok':'err');
     if(onDone) onDone();
   });
 }
 
-/* Import Guru dari file CSV. Kolom: nama,email,password,wali_kelas (ya/tidak) */
+/* ===================== IMPORT GURU DARI EXCEL (.xlsx) =====================
+   Isian sama dengan form manual "Tambah Guru": nama, email, kata sandi awal, NIP, dan pilihan "Wali Kelas".
+   File CSV lama (nama,email,password,wali_kelas) tetap bisa dibaca. */
+const KOLOM_GURU = [
+  {k:'nama', j:'Nama Lengkap', req:true, max:100, w:30},
+  {k:'email', j:'Email', req:true, w:30},
+  {k:'password', j:'Kata Sandi Awal', req:true, w:18},
+  {k:'nip', j:'NIP', max:40, w:24},
+  {k:'waliKelas', j:'Wali Kelas', w:14}
+];
+const ALIAS_KOLOM_GURU = {
+  nama:'nama', namaguru:'nama', password:'password', katasandi:'password', sandi:'password',
+  walikelas:'waliKelas', jadikanjugasebagaiwalikelas:'waliKelas', email:'email', nip:'nip'
+};
+let _petaKolomGuru = null;
+function kunciKolomGuru(h){
+  const n = _normHeader(h);
+  if(!n) return null;
+  if(!_petaKolomGuru){
+    _petaKolomGuru = Object.assign({}, ALIAS_KOLOM_GURU);
+    KOLOM_GURU.forEach(c=>{ _petaKolomGuru[_normHeader(c.k)] = c.k; _petaKolomGuru[_normHeader(c.j)] = c.k; });
+  }
+  return _petaKolomGuru[n] || null;
+}
+/* Periksa satu baris guru; tidak menulis ke database. */
+function validasiBarisGuru(row, ctx){
+  const err = [], kosong = [];
+  const u = {};
+  // Email yang sudah terdaftar di sekolah ini -> data guru tersebut diperbarui (bukan ditolak).
+  const adaE = ctx.emailAda.get(String(row.email==null?'':row.email).trim().toLowerCase()) || null;
+  const adaGuru = (adaE && adaE.u.roles && (adaE.u.roles.guru || adaE.u.roles.wali_kelas)) ? adaE : null;
+  KOLOM_GURU.forEach(c=>{
+    let v = row[c.k]==null ? '' : String(row[c.k]);
+    if(c.k!=='password') v = v.trim();
+    if(c.req && !v.trim() && !(adaE && c.k==='password')) kosong.push(c.j);
+    if(!v.trim()) return;
+    if(c.max && v.length>c.max){ err.push(c.j+' terlalu panjang (maks '+c.max+' karakter)'); return; }
+    u[c.k] = v;
+  });
+  if(kosong.length) err.push('Kolom wajib kosong: '+kosong.join(', '));
+  if(u.email){
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.email)) err.push('Format email tidak valid ("'+u.email+'")');
+    else {
+      const e = u.email.toLowerCase();
+      if(adaE && !adaGuru) err.push('Email dipakai oleh akun lain (bukan guru) di sekolah ini');
+      else if(ctx.emailFile.has(e)) err.push('Email sama dengan yang dipakai di baris '+ctx.emailFile.get(e));
+    }
+  }
+  if(!adaE && u.password && u.password.length<6) err.push('Kata sandi minimal 6 karakter');
+  let isWali = false;
+  if(u.waliKelas){
+    const w = u.waliKelas.toLowerCase();
+    if(['ya','yes','y','1','true'].includes(w)) isWali = true;
+    else if(!['tidak','no','n','0','false'].includes(w)) err.push('Kolom Wali Kelas harus diisi "Ya" atau "Tidak" (atau dikosongkan)');
+  }
+  const warn = adaGuru ? ['Email sudah terdaftar — data guru yang ada akan diperbarui (kata sandi tidak diubah)'] : [];
+  return {err, warn, ada: adaGuru, user:{nama:u.nama||'', email:u.email||'', password:u.password||'', nip:u.nip||'', isWali, waliTentu:!!u.waliKelas}};
+}
+async function bacaFileGuru(file){
+  const nama = (file.name||'').toLowerCase();
+  const rows = []; const ada = new Set();
+  if(/\.csv$/.test(nama)){
+    const {header, rows:r} = parseCSV(await file.text());
+    const kunci = header.map(kunciKolomGuru);
+    kunci.forEach(k=>{ if(k) ada.add(k); });
+    r.forEach((o,i)=>{
+      const row = {_baris:i+2}; let isi = false;
+      header.forEach((h,ix)=>{ if(!kunci[ix]) return; const v = (o[h]||'').trim(); row[kunci[ix]] = v; if(v) isi = true; });
+      if(isi) rows.push(row);
+    });
+  } else {
+    if(typeof ExcelJS==='undefined') throw new Error('Pustaka Excel belum termuat. Pastikan komputer terhubung ke internet, lalu muat ulang aplikasi.');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await file.arrayBuffer());
+    const ws = wb.getWorksheet('Data Guru') || wb.worksheets[0];
+    if(!ws) throw new Error('File Excel tidak berisi lembar kerja.');
+    const kolom = {};
+    ws.getRow(1).eachCell({includeEmpty:false}, (c, no)=>{ const k = kunciKolomGuru(nilaiSelExcel(c)); if(k){ kolom[no] = k; ada.add(k); } });
+    const total = ws.rowCount;
+    for(let r=2; r<=total; r++){
+      const rw = ws.getRow(r); const row = {_baris:r}; let isi = false;
+      Object.keys(kolom).forEach(no=>{ const v = nilaiSelExcel(rw.getCell(+no)); row[kolom[no]] = v; if(v) isi = true; });
+      if(isi) rows.push(row);
+    }
+  }
+  const kurang = KOLOM_GURU.filter(c=>c.req && !ada.has(c.k)).map(c=>c.j);
+  return {rows, kurang};
+}
+async function unduhTemplateGuru(){
+  if(typeof ExcelJS==='undefined'){ toast('Pustaka Excel belum termuat. Periksa koneksi internet lalu muat ulang aplikasi.','err'); return; }
+  try{
+    const BARIS_MAKS = 301; // ruang untuk 300 guru per file
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Data Guru', {views:[{state:'frozen', ySplit:1}]});
+    const wp = wb.addWorksheet('Petunjuk');
+    KOLOM_GURU.forEach((c,i)=>{
+      ws.getColumn(i+1).width = c.w || 18;
+      const h = ws.getCell(1, i+1);
+      h.value = c.j + (c.req ? ' *' : '');
+      h.font = {bold:true, color:{argb:'FFFFFFFF'}};
+      h.fill = {type:'pattern', pattern:'solid', fgColor:{argb: c.req ? 'FF6B1E23' : 'FF7A7A7A'}};
+      h.alignment = {vertical:'middle', horizontal:'center', wrapText:true};
+      const dv = c.k==='waliKelas' ? {type:'list', allowBlank:true, formulae:['"Ya,Tidak"'], showErrorMessage:true, errorStyle:'stop', errorTitle:'Pilihan tidak valid', error:'Pilih "Ya" atau "Tidak".'} : null;
+      for(let r=2; r<=BARIS_MAKS; r++){
+        const cell = ws.getCell(r, i+1);
+        cell.numFmt = '@';
+        if(dv) cell.dataValidation = dv;
+      }
+    });
+    ws.getRow(1).height = 34;
+    wp.getColumn(1).width = 120;
+    const baris = [
+      ['PETUNJUK PENGISIAN — IMPORT DATA GURU', true],
+      ['', false],
+      ['1. Isi data pada sheet "Data Guru" mulai baris 2. Jangan mengubah, menghapus, atau menambah kolom pada baris judul (baris 1).', false],
+      ['2. Kolom bertanda * wajib diisi: Nama Lengkap, Email, dan Kata Sandi Awal (minimal 6 karakter).', false],
+      ['3. NIP boleh dikosongkan (maks 40 karakter). NIP dipakai pada tanda tangan rapor bila guru menjadi Wali Kelas.', false],
+      ['4. Wali Kelas: pilih "Ya" bila akun ini juga menjadi Wali Kelas, atau "Tidak"/kosong bila hanya Guru Mapel. Setiap akun otomatis berperan Guru Mapel.', false],
+      ['5. Satu email hanya untuk satu akun. Baris yang bermasalah dilewati dan alasannya ditampilkan; baris yang benar tetap diimpor.', false],
+      ['6. Kolom berformat teks agar angka 0 di depan NIP tidak hilang. Maksimal 300 guru per file.', false],
+      ['', false],
+      ['CONTOH BARIS (salin ke sheet "Data Guru", lalu ganti isinya):', true]
+    ];
+    baris.forEach((b,i)=>{ const c = wp.getCell(i+1,1); c.value = b[0]; c.alignment = {wrapText:true, vertical:'top'}; if(b[1]) c.font = {bold:true}; });
+    const contoh = {nama:'Siti Aminah, S.Pd.', email:'siti@contoh.sch.id', password:'rahasia123', nip:'198001012005012001', waliKelas:'Ya'};
+    const r0 = baris.length + 2;
+    KOLOM_GURU.forEach((c,i)=>{
+      const h = wp.getCell(r0, i+1); h.value = c.j; h.font = {bold:true}; h.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFEFE7D8'}};
+      const v = wp.getCell(r0+1, i+1); v.numFmt = '@'; v.value = contoh[c.k] || '';
+      if(i>0) wp.getColumn(i+1).width = Math.max(c.w||18, 14);
+    });
+    wb.views = [{activeTab:0}];
+    const buf = await wb.xlsx.writeBuffer();
+    downloadBlobFile('template-import-guru.xlsx', new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+  } catch(e){
+    console.error(e);
+    toast('Gagal membuat template Excel: '+(e.message||e), 'err');
+  }
+}
+
 function openImportGuruModal(sid, onDone){
   openModal(`
     <div style="padding:26px;">
       <h3 style="margin:0 0 6px;font-size:17px;">Import Data Guru</h3>
       <p style="color:var(--text-soft);font-size:12.5px;margin:0 0 16px;line-height:1.6;">
-        Unggah file CSV dengan kolom: <strong>nama, email, password, wali_kelas</strong> (isi "ya" jika akun ini juga menjadi Wali Kelas, atau kosongkan/"tidak" jika bukan).
+        Unduh template Excel, isi datanya, lalu unggah kembali. Isiannya sama dengan form Tambah Guru: <strong>nama, email, kata sandi awal, NIP</strong>, dan pilihan <strong>Wali Kelas</strong> (Ya/Tidak). Kolom bertanda * wajib diisi. Semua baris diperiksa dulu sebelum disimpan.
       </p>
-      <button id="dl-template-g" class="btn btn-outline btn-sm" style="margin-bottom:14px;">${iconDownload()} Unduh Template CSV</button>
-      <input type="file" id="f-file" accept=".csv,text/csv" class="box-input">
+      <button id="dl-template-g" class="btn btn-outline btn-sm" style="margin-bottom:14px;">${iconDownload()} Unduh Template Excel</button>
+      <input type="file" id="f-file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" class="box-input">
       <div id="import-preview" style="margin-top:14px;"></div>
       <div class="modal-footer-sticky">
         <button class="btn btn-outline btn-sm" onclick="closeModal()">Tutup</button>
         <button class="btn btn-primary btn-sm" id="proses-import-g" disabled>Proses Import</button>
       </div>
     </div>`);
-  el('dl-template-g').addEventListener('click', ()=> downloadTextFile('template-guru.csv', 'nama,email,password,wali_kelas\nContoh Nama,contoh@sekolah.sch.id,rahasia123,tidak'));
-  let parsedRows = [];
+  el('dl-template-g').addEventListener('click', ()=> unduhTemplateGuru());
+  const tombol = el('proses-import-g');
+  let siap = [];
   el('f-file').addEventListener('change', async (ev)=>{
     const file = ev.target.files[0];
-    el('proses-import-g').disabled = true;
+    tombol.disabled = true; siap = [];
     if(!file) return;
-    const text = await file.text();
-    const {rows} = parseCSV(text);
-    parsedRows = rows;
-    el('import-preview').innerHTML = rows.length?
-      `<p style="font-size:12.5px;color:var(--text-soft);">${rows.length} baris siap diimpor.</p>` :
-      `<p style="font-size:12.5px;color:var(--bad);">Tidak ada baris data yang terbaca.</p>`;
-    el('proses-import-g').disabled = !rows.length;
-  });
-  el('proses-import-g').addEventListener('click', async ()=>{
-    el('proses-import-g').disabled = true;
-    el('proses-import-g').textContent = 'Memproses...';
-    const results = [];
-    for(let i=0;i<parsedRows.length;i++){
-      const row = parsedRows[i];
-      const label = 'Baris '+(i+2)+' ('+(row.nama||row.email||'-')+')';
-      try{
-        const missing = [];
-        if(!row.nama) missing.push('nama');
-        if(!row.email) missing.push('email');
-        if(!row.password) missing.push('password');
-        if(missing.length) throw new Error('Kolom kosong: '+missing.join(', ')+' (cek apakah file CSV memakai pemisah koma/titik-koma dengan benar)');
-        if(row.password.length<6) throw new Error('Kata sandi minimal 6 karakter');
-        const isWali = ['ya','yes','1','true'].includes((row.wali_kelas||'').toLowerCase());
-        await createManagedUser({nama:row.nama, email:row.email, password:row.password, roles:{guru:true, wali_kelas:isWali}, extra:{sekolahId:sid}});
-        results.push({ok:true, label});
-      } catch(e){ results.push({ok:false, label, msg: e.code ? friendlyAuthError(e) : e.message}); }
+    const box = el('import-preview');
+    box.innerHTML = `<p style="font-size:12.5px;color:var(--text-soft);">Membaca dan memeriksa file…</p>`;
+    try{
+      const {rows, kurang} = await bacaFileGuru(file);
+      if(kurang.length) throw new Error('Kolom wajib tidak ditemukan pada baris judul: '+kurang.join(', ')+'. Gunakan template dari tombol "Unduh Template Excel".');
+      if(!rows.length) throw new Error('Tidak ada baris data yang terbaca. Isi data mulai dari baris 2.');
+      const snap = await db.ref('users').orderByChild('sekolahId').equalTo(sid).once('value');
+      const ada = Object.values(snap.val()||{}).filter(u=>u.sekolahId===sid);
+      const emailMap = new Map();
+      Object.entries(snap.val()||{}).forEach(([uid,u])=>{ if(u.sekolahId===sid && u.email) emailMap.set(String(u.email).toLowerCase(), {uid, u}); });
+      const ctx = { emailAda: emailMap, emailFile: new Map() };
+      const bermasalah = [], peringatan = [];
+      rows.forEach(row=>{
+        const v = validasiBarisGuru(row, ctx);
+        const label = 'Baris '+row._baris+' ('+(row.nama||row.email||'-')+')';
+        v.warn.forEach(m=>peringatan.push({label, msg:m}));
+        if(v.err.length){ bermasalah.push({label, msg:v.err.join('; ')}); return; }
+        ctx.emailFile.set(v.user.email.toLowerCase(), row._baris);
+        siap.push({label, user:v.user, ada:v.ada});
+      });
+      renderPratinjauImportSiswa(box, rows.length, siap.length, bermasalah, peringatan, siap.filter(x=>x.ada).length);
+      tombol.textContent = siap.length ? 'Proses Import ('+siap.length+' guru)' : 'Proses Import';
+      tombol.disabled = !siap.length;
+    } catch(e){
+      console.error(e);
+      box.innerHTML = `<p style="font-size:12.5px;color:var(--bad);line-height:1.6;">${escHtml(e.message||String(e))}</p>`;
     }
-    el('proses-import-g').textContent = 'Proses Import';
-    renderImportSummary(el('import-preview'), results);
-    toast(results.filter(r=>r.ok).length+' guru berhasil diimpor.');
+  });
+  tombol.addEventListener('click', async ()=>{
+    if(!siap.length) return;
+    tombol.disabled = true;
+    el('f-file').disabled = true;
+    const hasil = [];
+    for(let i=0;i<siap.length;i++){
+      const s = siap[i];
+      tombol.textContent = 'Memproses '+(i+1)+' / '+siap.length+'…';
+      try{
+        // Sama dengan form manual: peran guru (+ wali_kelas bila dicentang), sekolahId, dan NIP.
+        if(s.ada){
+          // Email sudah terdaftar di sekolah ini: perbarui data guru yang ada (kata sandi tidak diubah).
+          const upd = {nama:s.user.nama, 'roles/guru':true};
+          if(s.user.nip) upd.nip = s.user.nip;
+          if(s.user.waliTentu) upd['roles/wali_kelas'] = s.user.isWali;
+          await db.ref('users/'+s.ada.uid).update(upd);
+          if(s.user.nip){
+            // NIP wali kelas disalin ke data kelas yang diwalikan, sama dengan ubah guru manual.
+            const ks = (await db.ref('kelas/'+sid).once('value')).val() || {};
+            for(const [kid,k] of Object.entries(ks)){
+              if(k && k.waliKelasUid === s.ada.uid) await db.ref('kelas/'+sid+'/'+kid).update({ waliKelasNip: s.user.nip });
+            }
+          }
+          hasil.push({status:'diperbarui', label:s.label});
+        } else {
+          await createManagedUser({nama:s.user.nama, email:s.user.email, password:s.user.password,
+            roles:{guru:true, wali_kelas:s.user.isWali}, extra:{sekolahId:sid, nip:s.user.nip}});
+          hasil.push({status:'ok', label:s.label});
+        }
+      } catch(e){
+        hasil.push({status:'gagal', label:s.label, msg: e.code ? friendlyAuthError(e) : (e.message||String(e))});
+      }
+    }
+    tombol.textContent = 'Proses Import';
+    renderHasilImportSiswa(el('import-preview'), hasil);
+    const n = hasil.filter(r=>r.status!=='gagal').length;
+    toast(n+' guru berhasil diimpor'+(n<hasil.length? ', '+(hasil.length-n)+' gagal.' : '.'), n? 'ok':'err');
     if(onDone) onDone();
   });
 }
@@ -1151,6 +1702,7 @@ function navItemsFor(role){
       {id:'nilai', label:'Input Nilai', icon:iconBook()},
     ];
     case 'wali_kelas': return [
+      {id:'nilai', label:'Input Nilai', icon:iconEdit()},
       {id:'rekap', label:'Rekap Nilai', icon:iconBook()},
       {id:'siswa', label:'Siswa Kelas', icon:iconStudent()},
       {id:'rapor', label:'Rapor & Catatan', icon:iconLock()},
@@ -1856,9 +2408,10 @@ async function renderASKelas(target, sid){
   // pengguna lain. Di sini (sesi Admin Sekolah, yang pasti punya izin) nama & NIP wali kelas
   // disalin langsung ke data kelas jika belum ada, agar rapor siswa tidak lagi kosong.
   Object.entries(kelas).forEach(([id,k])=>{
-    if(k.waliKelasUid && !k.waliKelasNama){
+    if(k.waliKelasUid){
       const w = users[k.waliKelasUid];
-      if(w && w.nama){
+      // Salin ulang bila nama kosong ATAU NIP di data guru berbeda dari salinan di data kelas.
+      if(w && w.nama && (!k.waliKelasNama || (k.waliKelasNip||null) !== (w.nip||null))){
         db.ref('kelas/'+sid+'/'+id).update({ waliKelasNama: w.nama, waliKelasNip: w.nip||null })
           .catch(e=>console.error('Gagal backfill wali kelas:', e));
       }
@@ -2025,7 +2578,7 @@ async function renderASGuru(target, sid){
   const list = Object.entries(users).filter(([id,u])=>u.sekolahId===sid && u.roles && (u.roles.guru||u.roles.wali_kelas));
   target.innerHTML = pageHeader('Guru & Wali Kelas', 'Akun pengajar di sekolah ini — satu akun (satu email) dapat merangkap sebagai Guru Mapel sekaligus Wali Kelas.',
     `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button id="dl-template-g-direct" class="btn btn-outline btn-sm">${iconDownload()} Unduh Template</button>
+      <button id="dl-template-g-direct" class="btn btn-outline btn-sm">${iconDownload()} Unduh Template Excel</button>
       <button id="import-g" class="btn btn-outline btn-sm">${iconUpload()} Import dari File</button>
       <button id="add-g" class="btn btn-primary btn-sm">${iconPlus()} Tambah Guru</button>
     </div>`);
@@ -2071,7 +2624,14 @@ async function renderASGuru(target, sid){
       const isWali = el('f-iswali').checked;
       const nip = el('f-nip').value.trim();
       if(isEdit){
-        const ok = await simpanAman(()=> db.ref('users/'+id).update({ roles: { guru:true, wali_kelas: isWali }, nip }), 'Data guru diperbarui.');
+        const ok = await simpanAman(async ()=>{
+          await db.ref('users/'+id).update({ roles: { guru:true, wali_kelas: isWali }, nip });
+          // NIP wali kelas disalin ke data kelas agar langsung tampil di rapor (tanda tangan Wali Kelas).
+          const ks = (await db.ref('kelas/'+sid).once('value')).val() || {};
+          for(const [kid,k] of Object.entries(ks)){
+            if(k && k.waliKelasUid === id) await db.ref(`kelas/${sid}/${kid}`).update({ waliKelasNip: nip || null });
+          }
+        }, 'Data guru diperbarui.');
         if(!ok) return;
         closeModal(); renderASGuru(el('main-content'), sid);
         return;
@@ -2094,36 +2654,55 @@ async function renderASGuru(target, sid){
   el('import-g').addEventListener('click', ()=>{
     openImportGuruModal(sid, ()=> renderASGuru(el('main-content'), sid));
   });
-  el('dl-template-g-direct').addEventListener('click', ()=> downloadTextFile('template-guru.csv', 'nama,email,password,wali_kelas\nContoh Nama,contoh@sekolah.sch.id,rahasia123,tidak'));
+  el('dl-template-g-direct').addEventListener('click', ()=> unduhTemplateGuru());
 }
 
 async function renderASSiswa(target, sid){
-  const [uSnap, kSnap] = await Promise.all([db.ref('users').orderByChild('sekolahId').equalTo(sid).once('value'), db.ref('kelas/'+sid).once('value')]);
+  let ortuErr = false;
+  const [uSnap, kSnap, oSnap, bSnap] = await Promise.all([
+    db.ref('users').orderByChild('sekolahId').equalTo(sid).once('value'),
+    db.ref('kelas/'+sid).once('value'),
+    // Data orang tua disimpan terpisah (node 'ortu') agar tidak terbaca oleh sesama siswa.
+    db.ref('ortu/'+sid).once('value').catch(e=>{ console.error(e); ortuErr = true; return null; }),
+    db.ref('biodata/'+sid).once('value').catch(e=>{ console.error(e); ortuErr = true; return null; })
+  ]);
   const users = uSnap.val() || {};
   const kelas = kSnap.val() || {};
+  const ortu = (oSnap && oSnap.val()) || {};
+  const bio = (bSnap && bSnap.val()) || {};
+  const ringkasOrtu = (o)=>{
+    if(!o) return '<span style="color:var(--text-soft)">Belum diisi</span>';
+    const bag = [o.namaAyah && ('Ayah: '+escHtml(o.namaAyah)), o.namaIbu && ('Ibu: '+escHtml(o.namaIbu)), (!o.namaAyah && !o.namaIbu && o.namaWali) && ('Wali: '+escHtml(o.namaWali))].filter(Boolean);
+    return bag.length ? bag.join('<br>') : '<span style="color:var(--text-soft)">Belum diisi</span>';
+  };
   const list = Object.entries(users).filter(([id,u])=>u.sekolahId===sid && u.roles && u.roles.siswa);
   target.innerHTML = pageHeader('Data Siswa', 'Daftar siswa terdaftar di sekolah ini.',
     `<div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button id="dl-template-s-direct" class="btn btn-outline btn-sm">${iconDownload()} Unduh Template</button>
+      <button id="dl-template-s-direct" class="btn btn-outline btn-sm">${iconDownload()} Unduh Template Excel</button>
       <button id="import-s" class="btn btn-outline btn-sm">${iconUpload()} Import dari File</button>
       <button id="add-s" class="btn btn-primary btn-sm">${iconPlus()} Tambah Siswa</button>
     </div>`);
   const wrap = document.createElement('div'); wrap.className='card scroll-x';
   wrap.innerHTML = `
     <table class="ledger">
-      <thead><tr><th>NIS</th><th>Nama</th><th>Nama Panggilan</th><th>Email</th><th>Kelas</th><th></th></tr></thead>
+      <thead><tr><th>NIS</th><th>Nama</th><th>Nama Panggilan</th><th>Email</th><th>Kelas</th><th>Orang Tua / Wali</th><th></th></tr></thead>
       <tbody>
       ${list.length? list.map(([id,u])=>`
-        <tr><td>${escHtml(u.nis||'-')}</td><td style="font-weight:600;">${escHtml(u.nama)}</td><td>${u.namaPanggilan? escHtml(u.namaPanggilan) : '<span style="color:var(--text-soft)">-</span>'}</td><td>${escHtml(u.email)}</td>
+        <tr data-cari="${cariAttr(u.nis, u.nama, u.namaPanggilan, u.email, kelas[u.kelasId]?.nama, ortu[id]?.namaAyah, ortu[id]?.namaIbu, ortu[id]?.namaWali)}"><td>${escHtml(u.nis||'-')}</td><td style="font-weight:600;">${escHtml(u.nama)}</td><td>${u.namaPanggilan? escHtml(u.namaPanggilan) : '<span style="color:var(--text-soft)">-</span>'}</td><td>${escHtml(u.email)}</td>
         <td>${kelas[u.kelasId]?.nama? escHtml(kelas[u.kelasId].nama) : '<span style="color:var(--text-soft)">Belum ada kelas</span>'}</td>
+        <td style="font-size:12.5px;line-height:1.5;">${ringkasOrtu(ortu[id])}</td>
         <td style="text-align:right;white-space:nowrap;">
+          <button class="btn btn-outline btn-sm ortu-s" data-id="${id}" title="Biodata &amp; orang tua / wali">${iconUsers()}</button>
           <button class="btn btn-outline btn-sm edit-s" data-id="${id}">${iconEdit()}</button>
           <button class="btn btn-danger btn-sm del-s" data-id="${id}">${iconTrash()}</button>
         </td></tr>`).join('') :
-        `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-soft);">Belum ada siswa terdaftar.</td></tr>`}
+        `<tr><td colspan="7" style="text-align:center;padding:24px;color:var(--text-soft);">Belum ada siswa terdaftar.</td></tr>`}
       </tbody>
     </table>`;
+  if(ortuErr) target.insertAdjacentHTML('beforeend', `<div style="margin-bottom:14px;">${errorCard('Data orang tua tidak dapat dimuat. Pastikan Firebase Rules terbaru (node "ortu" dan "biodata") sudah dipublikasikan.')}</div>`);
+  if(list.length) target.insertAdjacentHTML('beforeend', toolbarCariHtml('cari-siswa-as', 'Cari siswa (nama, NIS, kelas, email, orang tua)…'));
   target.appendChild(wrap);
+  bindSearch('cari-siswa-as', wrap);
   function formSiswa(id, data){
     data = data || {};
     const isEdit = !!id;
@@ -2183,21 +2762,132 @@ async function renderASSiswa(target, sid){
       } catch(e){ toast(friendlyAuthError(e),'err'); }
     });
   }
+  /* Form biodata peserta didik + data orang tua / wali — dibuka dari tombol ikon orang pada baris siswa.
+     Isinya dipakai untuk dokumen "Keterangan tentang Diri Peserta Didik" di panel Wali Kelas. */
+  function formOrtu(id){
+    const siswa = users[id] || {};
+    const o = ortu[id] || {};
+    const bd = bio[id] || {};
+    const fld = (src, pre, key, label, ph, type)=>`
+      <div>
+        <label style="font-size:12px;color:var(--text-soft);">${label}</label>
+        <input id="${pre}-${key}" type="${type||'text'}" class="box-input" placeholder="${escHtml(ph||'')}" value="${escHtml(src[key]||'')}">
+      </div>`;
+    const B = (k,l,p,t)=> fld(bd,'b',k,l,p,t);
+    const O = (k,l,p,t)=> fld(o,'o',k,l,p,t);
+    const opsi = (arr, cur)=> `<option value="">— Pilih —</option>` + arr.map(v=>`<option ${cur===v?'selected':''}>${escHtml(v)}</option>`).join('');
+    const grid = 'display:grid;grid-template-columns:1fr 1fr;gap:12px;';
+    const judul = (t)=>`<div style="font-size:13px;font-weight:700;margin:6px 0 -2px;padding-top:10px;border-top:1px solid var(--border);">${t}</div>`;
+    openModal(`
+      <div style="padding:26px;">
+        <h3 style="margin:0 0 4px;font-size:17px;">Biodata &amp; Orang Tua / Wali</h3>
+        <p style="margin:0 0 16px;font-size:13px;color:var(--text-soft);">${escHtml(siswa.nama||'')}${siswa.nis? ' — NIS '+escHtml(siswa.nis) : ''}</p>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="font-size:13px;font-weight:700;">Biodata Peserta Didik</div>
+          <div style="${grid}">
+            ${B('nisn','NISN','Nomor Induk Siswa Nasional')}
+            ${B('tempatLahir','Tempat Lahir','mis. Kabanjahe')}
+            ${B('tanggalLahir','Tanggal Lahir','','date')}
+            <div>
+              <label style="font-size:12px;color:var(--text-soft);">Jenis Kelamin</label>
+              <select id="b-jenisKelamin" class="box-input">${opsi(['Laki-laki','Perempuan'], bd.jenisKelamin)}</select>
+            </div>
+            <div>
+              <label style="font-size:12px;color:var(--text-soft);">Agama</label>
+              <select id="b-agama" class="box-input">${opsi(['Islam','Kristen','Katolik','Hindu','Buddha','Konghucu','Kepercayaan'], bd.agama)}</select>
+            </div>
+            <div>
+              <label style="font-size:12px;color:var(--text-soft);">Status dalam Keluarga</label>
+              <select id="b-statusKeluarga" class="box-input">${opsi(['Anak Kandung','Anak Tiri','Anak Angkat','Lainnya'], bd.statusKeluarga)}</select>
+            </div>
+            ${B('anakKe','Anak ke','mis. 2 dari 3 bersaudara')}
+            ${B('noTelp','Nomor Telepon Rumah / HP','mis. 0812xxxxxxxx','tel')}
+          </div>
+          <div>
+            <label style="font-size:12px;color:var(--text-soft);">Alamat Peserta Didik</label>
+            <textarea id="b-alamat" class="box-input" rows="2" style="resize:vertical;line-height:1.5;" placeholder="Alamat lengkap">${escHtml(bd.alamat||'')}</textarea>
+          </div>
+          <div style="${grid}">
+            ${B('sekolahAsal','Sekolah Asal','mis. SMP Xaverius 2 Kabanjahe')}
+            ${B('diterimaDiKelas','Diterima di Kelas','mis. X E 1')}
+            ${B('tglDiterima','Tanggal Diterima','','date')}
+          </div>
+
+          ${judul('Orang Tua')}
+          <div style="${grid}">
+            ${O('namaAyah','Nama Ayah','Nama lengkap ayah')}
+            ${O('namaIbu','Nama Ibu','Nama lengkap ibu')}
+            ${O('pendidikanAyah','Pendidikan Terakhir Ayah','mis. SMA')}
+            ${O('pendidikanIbu','Pendidikan Terakhir Ibu','mis. S1')}
+            ${O('pekerjaanAyah','Pekerjaan Ayah','mis. Petani')}
+            ${O('pekerjaanIbu','Pekerjaan Ibu','mis. Ibu rumah tangga')}
+          </div>
+          ${O('noHp','Nomor Telepon Rumah / HP Orang Tua','mis. 0812xxxxxxxx','tel')}
+          <div>
+            <label style="font-size:12px;color:var(--text-soft);">Alamat Orang Tua</label>
+            <textarea id="o-alamat" class="box-input" rows="2" style="resize:vertical;line-height:1.5;" placeholder="Alamat lengkap">${escHtml(o.alamat||'')}</textarea>
+          </div>
+
+          ${judul('Wali (isi bila peserta didik tidak tinggal dengan orang tua)')}
+          <div style="${grid}">
+            ${O('namaWali','Nama Wali','')}
+            ${O('pekerjaanWali','Pekerjaan Wali','')}
+            ${O('noTelpWali','Nomor Telepon Wali','','tel')}
+          </div>
+          <div>
+            <label style="font-size:12px;color:var(--text-soft);">Alamat Wali</label>
+            <textarea id="o-alamatWali" class="box-input" rows="2" style="resize:vertical;line-height:1.5;" placeholder="Alamat lengkap">${escHtml(o.alamatWali||'')}</textarea>
+          </div>
+        </div>
+        <div class="modal-footer-sticky">
+          <button class="btn btn-outline btn-sm" onclick="closeModal()">Batal</button>
+          <button class="btn btn-primary btn-sm" id="save-ortu">Simpan</button>
+        </div>
+      </div>`);
+    el('save-ortu').addEventListener('click', async ()=>{
+      const batasB = {nisn:30, tempatLahir:80, tanggalLahir:10, jenisKelamin:20, agama:30, statusKeluarga:30, anakKe:40, alamat:200, noTelp:30, sekolahAsal:100, diterimaDiKelas:40, tglDiterima:10};
+      const batasO = {namaAyah:100, pekerjaanAyah:80, pendidikanAyah:60, namaIbu:100, pekerjaanIbu:80, pendidikanIbu:60, noHp:30, alamat:200, namaWali:100, pekerjaanWali:80, noTelpWali:30, alamatWali:200};
+      const ambil = (batas, pre)=>{
+        const out = {};
+        for(const k of Object.keys(batas)){
+          const v = el(pre+'-'+k).value.trim();
+          if(v.length > batas[k]) return {salah:'Isian "'+k+'" terlalu panjang (maks '+batas[k]+' karakter).'};
+          if(v) out[k] = v;
+        }
+        return {out};
+      };
+      const rb = ambil(batasB,'b'), ro = ambil(batasO,'o');
+      if(rb.salah || ro.salah){ toast(rb.salah || ro.salah, 'err'); return; }
+      const refB = db.ref(`biodata/${sid}/${id}`), refO = db.ref(`ortu/${sid}/${id}`);
+      const ok = await simpanAman(async ()=>{
+        await (Object.keys(rb.out).length ? refB.set(rb.out) : refB.remove());
+        await (Object.keys(ro.out).length ? refO.set(ro.out) : refO.remove());
+      }, 'Biodata & data orang tua tersimpan.');
+      if(!ok) return;
+      closeModal(); renderASSiswa(el('main-content'), sid);
+    });
+  }
   el('add-s').addEventListener('click', ()=>{
     if(Object.keys(kelas).length===0){ toast('Tambahkan data kelas terlebih dahulu.','err'); return; }
     formSiswa(null, null);
   });
   wrap.querySelectorAll('.edit-s').forEach(b=>b.addEventListener('click', ()=>formSiswa(b.dataset.id, users[b.dataset.id])));
+  wrap.querySelectorAll('.ortu-s').forEach(b=>b.addEventListener('click', ()=>formOrtu(b.dataset.id)));
   wrap.querySelectorAll('.del-s').forEach(b=>b.addEventListener('click', async ()=>{
     if(!confirm('Hapus akun siswa ini dari sistem data?')) return;
-    const ok = await simpanAman(()=> db.ref('users/'+b.dataset.id).remove(), 'Siswa dihapus.');
+    const ok = await simpanAman(async ()=>{
+      await db.ref('users/'+b.dataset.id).remove();
+      // Bersihkan juga data orang tua milik siswa ini (abaikan bila tidak ada / tidak diizinkan).
+      try{ await db.ref(`ortu/${sid}/${b.dataset.id}`).remove(); }catch(e){ console.error(e); }
+      try{ await db.ref(`biodata/${sid}/${b.dataset.id}`).remove(); }catch(e){ console.error(e); }
+    }, 'Siswa dihapus.');
     if(ok) renderASSiswa(target, sid);
   }));
   el('import-s').addEventListener('click', ()=>{
     if(Object.keys(kelas).length===0){ toast('Tambahkan data kelas terlebih dahulu.','err'); return; }
     openImportSiswaModal(sid, kelas, ()=> renderASSiswa(el('main-content'), sid));
   });
-  el('dl-template-s-direct').addEventListener('click', ()=> downloadTextFile('template-siswa.csv', 'nis,nama,email,password,kelas\n1001,Contoh Nama,contoh@sekolah.sch.id,rahasia123,'+(Object.values(kelas)[0]?.nama||'7A')));
+  el('dl-template-s-direct').addEventListener('click', ()=> unduhTemplateSiswa(kelas));
 }
 
 async function renderASPengampu(target, sid){
@@ -2279,6 +2969,11 @@ function loadingCard(msg){
 }
 
 /* ===================== GURU MAPEL ===================== */
+/* Nilai Akhir = rata-rata nilai formatif (Harian, Ulangan, Mid Semester yang terisi) x bobot formatif + UTS x bobot UTS + UAS x bobot UAS.
+   Bobot formatif/UTS/UAS = 30/30/40 (sama seperti rumus lama Tugas/UTS/UAS). Jumlah bobot harus 1; ubah di sini bila berbeda. */
+const BOBOT_NILAI = {formatif:0.3, uts:0.3, uas:0.4};
+const BOBOT_TEKS = `rata-rata (Harian, Ulangan, Mid Semester) ${Math.round(BOBOT_NILAI.formatif*100)}% + UTS ${Math.round(BOBOT_NILAI.uts*100)}% + UAS ${Math.round(BOBOT_NILAI.uas*100)}%`;
+
 async function renderGuru(target, tab){
   const sid = state.user.sekolahId;
   target.innerHTML = loadingCard('Memuat penugasan mengajar…');
@@ -2362,17 +3057,21 @@ async function renderGuru(target, tab){
         <div style="font-size:12.5px;color:var(--text-soft);line-height:1.6;max-width:540px;">Isi satu kalimat Capaian Pembelajaran untuk mata pelajaran ini (mis. "menganalisis siklus hidup makhluk hidup dan upaya pelestariannya"). Deskripsi tiap siswa pada rapor akan otomatis disusun: <em>"[nama], [kualifikasi] [capaian ini]."</em> — kualifikasi mengikuti nilai akhir: ${CAPAIAN_KUALIFIKASI.map(k=>`${k.min}${k.max<100?'–'+k.max:'+'} ${k.label}`).join(', ')}.</div>
         <button id="btn-tpl-cp" class="btn btn-primary btn-sm">${iconEdit()} ${capaianTeks? 'Ubah':'Isi'} Capaian Pembelajaran</button>
       </div>
+      ${siswaList.length? toolbarCariHtml('cari-nilai', 'Cari siswa (nama / NIS)…') : ''}
+      <div style="font-size:12.5px;color:var(--text-soft);margin-bottom:10px;">Nilai Akhir = ${BOBOT_TEKS}.</div>
       <div class="card scroll-x">
         <table class="ledger">
-          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Tugas</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
+          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Harian</th><th>Ulangan</th><th>Mid Semester</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
           <tbody>
           ${siswaList.length? siswaList.map(([id,u])=>{
             const nv = nilaiData[id] || {};
             const cp = buildCapaianText(capaianTeks, nv.nilaiAkhir, u);
-            return `<tr data-siswa="${id}">
+            return `<tr data-siswa="${id}" data-cari="${cariAttr(u.nis, u.nama, u.namaPanggilan)}">
               <td>${escHtml(u.nis||'-')}</td>
               <td style="font-weight:600;">${escHtml(u.nama)}</td>
-              <td><input type="number" min="0" max="100" class="box-input inp-tugas" style="width:70px;" value="${nv.tugas??''}"></td>
+              <td><input type="number" min="0" max="100" class="box-input inp-harian" style="width:70px;" value="${nv.harian??nv.tugas??''}"></td>
+              <td><input type="number" min="0" max="100" class="box-input inp-ulangan" style="width:70px;" value="${nv.ulangan??''}"></td>
+              <td><input type="number" min="0" max="100" class="box-input inp-mid" style="width:70px;" value="${nv.mid??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uts" style="width:70px;" value="${nv.uts??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uas" style="width:70px;" value="${nv.uas??''}"></td>
               <td class="td-akhir" style="font-weight:700;">${nv.nilaiAkhir!=null? bulat(nv.nilaiAkhir) : '-'}</td>
@@ -2382,20 +3081,21 @@ async function renderGuru(target, tab){
               </td>
               <td><button class="btn btn-outline btn-sm save-row">Simpan</button></td>
             </tr>`;
-          }).join('') : `<tr><td colspan="9" style="text-align:center;padding:22px;color:var(--text-soft);line-height:1.7;">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
+          }).join('') : `<tr><td colspan="11" style="text-align:center;padding:22px;color:var(--text-soft);line-height:1.7;">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
           </tbody>
         </table>
       </div>
       ${siswaList.length? `<div style="margin-top:14px;"><button id="save-all" class="btn btn-primary btn-sm">Simpan Semua Nilai</button></div>`:''}
     `;
+    bindSearch('cari-nilai', tableTarget);
     // Baris dianggap kosong bila ketiga kolom nilai belum diisi sama sekali.
     function barisKosong(row){
-      return ['.inp-tugas','.inp-uts','.inp-uas']
+      return ['.inp-harian','.inp-ulangan','.inp-mid','.inp-uts','.inp-uas']
         .every(sel => String(row.querySelector(sel).value).trim() === '');
     }
     // Kembalikan pesan bila ada angka di luar rentang 0–100, atau null bila valid.
     function validasiBaris(row){
-      const cek = [['.inp-tugas','Tugas'],['.inp-uts','UTS'],['.inp-uas','UAS']];
+      const cek = [['.inp-harian','Harian'],['.inp-ulangan','Ulangan'],['.inp-mid','Mid Semester'],['.inp-uts','UTS'],['.inp-uas','UAS']];
       for(const [sel, label] of cek){
         const raw = String(row.querySelector(sel).value).trim();
         if(raw === '') continue;
@@ -2405,10 +3105,13 @@ async function renderGuru(target, tab){
       return null;
     }
     function computeAndSave(row){
-      const t = parseFloat(row.querySelector('.inp-tugas').value)||0;
-      const uts = parseFloat(row.querySelector('.inp-uts').value)||0;
-      const uas = parseFloat(row.querySelector('.inp-uas').value)||0;
-      const akhir = Math.round(t*0.3 + uts*0.3 + uas*0.4);
+      // Harian/Ulangan/Mid: yang kosong tidak ikut dirata-ratakan (bukan dihitung 0); disimpan hanya yang terisi.
+      const baca = (sel)=>{ const r = String(row.querySelector(sel).value).trim(); return r===''? null : parseFloat(r); };
+      const harian = baca('.inp-harian'), ulangan = baca('.inp-ulangan'), mid = baca('.inp-mid');
+      const uts = baca('.inp-uts')||0, uas = baca('.inp-uas')||0;
+      const formatifIsi = [harian, ulangan, mid].filter(n=>n!=null);
+      const formatif = formatifIsi.length? formatifIsi.reduce((a,b)=>a+b,0)/formatifIsi.length : 0;
+      const akhir = Math.round(formatif*BOBOT_NILAI.formatif + uts*BOBOT_NILAI.uts + uas*BOBOT_NILAI.uas);
       const predikat = akhir>=90?'A':akhir>=80?'B':akhir>=kkm?'C':'D';
       row.querySelector('.td-akhir').textContent = akhir;
       row.querySelector('.td-predikat').innerHTML = predikatBadge(predikat);
@@ -2419,7 +3122,11 @@ async function renderGuru(target, tab){
       cpEl.textContent = cp.text;
       cpEl.style.color = cp.ok? 'var(--text-soft)' : '#8A2E24';
       cpEl.style.fontStyle = cp.ok? 'normal' : 'italic';
-      return {tugas:t, uts, uas, nilaiAkhir:akhir, predikat};
+      const payload = {uts, uas, nilaiAkhir:akhir, predikat};
+      if(harian!=null) payload.harian = harian;
+      if(ulangan!=null) payload.ulangan = ulangan;
+      if(mid!=null) payload.mid = mid;
+      return payload;
     }
     function refreshProgress(){
       const box = el('nilai-progress');
@@ -2609,6 +3316,11 @@ async function renderWaliKelas(target, tab){
     await renderNotifikasiWaliKelas(target);
     return;
   }
+  if(tab==='nilai'){
+    // Wali kelas yang juga mengampu mata pelajaran memakai form input nilai yang sama dengan guru mapel.
+    await renderGuru(target, 'nilai');
+    return;
+  }
   const kelasId = state.user.kelasId;
   if(!kelasId){ target.innerHTML = `<div class="card" style="padding:22px;">Anda belum ditugaskan sebagai wali kelas manapun. Hubungi Admin Sekolah.</div>`; return; }
   target.innerHTML = loadingCard('Memuat data kelas…');
@@ -2639,12 +3351,13 @@ async function renderWaliKelas(target, tab){
   siswaList.forEach(([id,u])=> siswaMap[id] = u);
 
   if(tab==='siswa'){
-    target.innerHTML = pageHeader('Siswa Kelas '+kelasInfo.nama, siswaList.length+' siswa terdaftar.');
+    target.innerHTML = pageHeader('Siswa Kelas '+kelasInfo.nama, siswaList.length+' siswa terdaftar.', siswaList.length? searchBoxHtml('cari-siswa-wk', 'Cari siswa (nama / NIS / email)…') : '');
     const wrap = document.createElement('div'); wrap.className='card scroll-x';
     wrap.innerHTML = `<table class="ledger"><thead><tr><th>NIS</th><th>Nama</th><th>Email</th></tr></thead><tbody>
-      ${siswaList.length? siswaList.map(([id,u])=>`<tr><td>${escHtml(u.nis||'-')}</td><td style="font-weight:600;">${escHtml(u.nama)}</td><td>${escHtml(u.email)}</td></tr>`).join('') :
+      ${siswaList.length? siswaList.map(([id,u])=>`<tr data-cari="${cariAttr(u.nis, u.nama, u.namaPanggilan, u.email)}"><td>${escHtml(u.nis||'-')}</td><td style="font-weight:600;">${escHtml(u.nama)}</td><td>${escHtml(u.email)}</td></tr>`).join('') :
       `<tr><td colspan="3" style="text-align:center;padding:22px;color:var(--text-soft);">Belum ada siswa.</td></tr>`}</tbody></table>`;
     target.appendChild(wrap);
+    bindSearch('cari-siswa-wk', wrap);
     return;
   }
 
@@ -2677,18 +3390,21 @@ async function renderWaliKelas(target, tab){
     const wrap = document.createElement('div'); wrap.className='card scroll-x';
     wrap.innerHTML = `<table class="ledger"><thead><tr><th>Nama</th>${sortedMapel(mapel).map(([id,m])=>`<th>${escHtml(m.nama)}</th>`).join('')}</tr></thead>
       <tbody>${siswaList.length? siswaList.map(([id,u])=>`
-        <tr><td style="font-weight:600;">${escHtml(u.nama)}</td>
+        <tr data-cari="${cariAttr(u.nis, u.nama, u.namaPanggilan)}"><td style="font-weight:600;">${escHtml(u.nama)}</td>
         ${sortedMapel(mapel).map(([mid,m])=>`<td>${nilaiAll[mid][id]?.nilaiAkhir!=null? bulat(nilaiAll[mid][id].nilaiAkhir) : '-'}</td>`).join('')}
         </tr>`).join('') : `<tr><td colspan="${Object.keys(mapel).length+1}" style="text-align:center;padding:22px;color:var(--text-soft);">Belum ada siswa.</td></tr>`}
       </tbody></table>`;
+    if(siswaList.length) target.insertAdjacentHTML('beforeend', toolbarCariHtml('cari-rekap-wk', 'Cari siswa (nama / NIS)…'));
     target.appendChild(wrap);
+    bindSearch('cari-rekap-wk', wrap);
     return;
   }
 
   if(tab==='rapor'){
     const semester = getSemesterView();
     const myToken = ++semRenderToken;
-    target.innerHTML = pageHeader('Rapor & Catatan Wali Kelas', 'Semester '+semester+' — lengkapi catatan dan kunci rapor.', semesterSelectHtml('sel-sem-view'));
+    target.innerHTML = pageHeader('Rapor & Catatan Wali Kelas', 'Semester '+semester+' — lengkapi catatan, kunci rapor, cetak rapor dan data diri siswa.',
+      `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">${semesterSelectHtml('sel-sem-view')}${siswaList.length? `<button id="cetak-bio-semua" class="btn btn-outline btn-sm">${iconPrint()} Data Diri Semua Siswa</button>` : ''}</div>`);
     bindSemesterSelect('sel-sem-view', ()=> renderWaliKelas(target, 'rapor'));
     let raporData = {};
     try{
@@ -2711,18 +3427,21 @@ async function renderWaliKelas(target, tab){
     wrap.innerHTML = `<table class="ledger"><thead><tr><th>Nama</th><th>Status</th><th></th></tr></thead>
       <tbody>${siswaList.length? siswaList.map(([id,u])=>{
         const r = raporData[id]||{};
-        return `<tr>
+        return `<tr data-cari="${cariAttr(u.nis, u.nama, u.namaPanggilan)}">
           <td style="font-weight:600;">${escHtml(u.nama)}</td>
           <td>${r.finalized? '<span class="badge" style="background:#DCEBDF;color:#2C5334;">Terkunci</span>' : '<span class="badge" style="background:#F1EEE6;color:var(--text-soft);">Draf</span>'}</td>
           <td style="text-align:right;white-space:nowrap;">
             <button class="btn btn-outline btn-sm edit-rapor" data-id="${id}">${iconEdit()} Catatan</button>
             <button class="btn btn-outline btn-sm print-sampul" data-id="${id}">${iconPrint()} Sampul</button>
+            <button class="btn btn-outline btn-sm print-bio" data-id="${id}">${iconPrint()} Data Diri</button>
             <button class="btn btn-outline btn-sm print-rapor" data-id="${id}">${iconPrint()} Cetak</button>
           </td>
         </tr>`;
       }).join('') : `<tr><td colspan="3" style="text-align:center;padding:22px;color:var(--text-soft);">Belum ada siswa.</td></tr>`}
       </tbody></table>`;
+    if(siswaList.length) target.insertAdjacentHTML('beforeend', toolbarCariHtml('cari-rapor-wk', 'Cari siswa (nama / NIS)…'));
     target.appendChild(wrap);
+    bindSearch('cari-rapor-wk', wrap);
 
     wrap.querySelectorAll('.edit-rapor').forEach(b=>b.addEventListener('click', ()=>{
       const sidStudent = b.dataset.id;
@@ -2735,6 +3454,9 @@ async function renderWaliKelas(target, tab){
     }));
     wrap.querySelectorAll('.print-rapor').forEach(b=>b.addEventListener('click', ()=> printRapor(sid, kelasId, semester, b.dataset.id)));
     wrap.querySelectorAll('.print-sampul').forEach(b=>b.addEventListener('click', ()=> printSampul(sid, b.dataset.id)));
+    wrap.querySelectorAll('.print-bio').forEach(b=>b.addEventListener('click', ()=> printBiodata(sid, [b.dataset.id])));
+    const btnBioSemua = el('cetak-bio-semua');
+    if(btnBioSemua) btnBioSemua.addEventListener('click', ()=> printBiodata(sid, siswaList.map(([id])=>id), 'Data Diri Siswa - Kelas '+(kelasInfo.nama||'')));
     return;
   }
 
@@ -2834,12 +3556,12 @@ async function renderSiswa(target, tab){
     wrap.innerHTML = `
       ${!raporInfo.finalized? `<div style="padding:12px 18px;background:#FBE9C6;color:#7A5A0E;font-size:13px;">Rapor semester ini belum dikunci oleh wali kelas — nilai dapat berubah.</div>`:''}
       <table class="ledger">
-        <thead><tr><th>Mata Pelajaran</th><th>Tugas</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th></tr></thead>
+        <thead><tr><th>Mata Pelajaran</th><th>Harian</th><th>Ulangan</th><th>Mid Semester</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th></tr></thead>
         <tbody>${nilaiRows.length? nilaiRows.map(n=>`
-          <tr><td style="font-weight:600;">${escHtml(n.nama)}</td><td>${n.tugas??'-'}</td><td>${n.uts??'-'}</td><td>${n.uas??'-'}</td>
+          <tr><td style="font-weight:600;">${escHtml(n.nama)}</td><td>${n.harian??n.tugas??'-'}</td><td>${n.ulangan??'-'}</td><td>${n.mid??'-'}</td><td>${n.uts??'-'}</td><td>${n.uas??'-'}</td>
           <td style="font-weight:700;">${n.nilaiAkhir!=null? bulat(n.nilaiAkhir) : '-'}</td><td>${n.predikat? predikatBadge(n.predikat):'-'}</td></tr>
-          <tr><td colspan="6" style="font-size:12.5px;color:var(--text-soft);padding-top:2px;padding-bottom:12px;"><strong style="color:var(--text);">Capaian Pembelajaran:</strong> ${n.cp? escHtml(n.cp).replace(/\n/g,'<br>') : '<span style="font-style:italic;">Belum diisi.</span>'}</td></tr>`).join('') :
-          `<tr><td colspan="6" style="text-align:center;padding:22px;color:var(--text-soft);">Belum ada nilai tercatat.</td></tr>`}
+          <tr><td colspan="8" style="font-size:12.5px;color:var(--text-soft);padding-top:2px;padding-bottom:12px;"><strong style="color:var(--text);">Capaian Pembelajaran:</strong> ${n.cp? escHtml(n.cp).replace(/\n/g,'<br>') : '<span style="font-style:italic;">Belum diisi.</span>'}</td></tr>`).join('') :
+          `<tr><td colspan="8" style="text-align:center;padding:22px;color:var(--text-soft);">Belum ada nilai tercatat.</td></tr>`}
         </tbody>
       </table>`;
     target.appendChild(wrap);
@@ -3112,6 +3834,7 @@ function bukaPratinjau(opt){
     </div>
     <div style="margin-left:auto;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap;">
       ${opt.tanggalTeks!=null? `<label>Tgl. laporan <input type="date" id="pv-tgl-in" value="${pvTanggalAwal(opt.tanggalTeks)}"></label>` : ''}
+      <label style="display:inline-flex;align-items:center;gap:5px;"><input type="checkbox" id="pv-garis" checked> Garis halaman</label>
       <label>Kertas <select id="pv-kertas">${Object.keys(PV_KERTAS).map(k=>`<option value="${k}">${PV_KERTAS[k].nama}</option>`).join('')}</select></label>
       <label>Warna <select id="pv-warna"><option value="warna">Berwarna</option><option value="hitam">Hitam Putih</option></select></label>
       <button type="button" class="pv-btn pv-tutup" id="pv-tutup">Tutup (Esc)</button>
@@ -3127,8 +3850,33 @@ function bukaPratinjau(opt){
     const k = PV_KERTAS[el('pv-kertas').value] || PV_KERTAS.A4;
     pa.style.setProperty('--pw', k.w+'mm'); pa.style.setProperty('--ph', k.h+'mm');
     st.textContent = '@page{size:'+k.css+';margin:15mm;}';
+    gambarPemisah();
   };
+  /* Garis putus-putus merah penanda batas halaman pada pratinjau (tidak ikut tercetak).
+     Posisinya dihitung dari tinggi area cetak per halaman = tinggi kertas - 2x margin 15mm.
+     Untuk dokumen dengan blok yang tidak boleh terpotong, batas sebenarnya bisa sedikit lebih awal. */
+  function gambarPemisah(){
+    const kertasEl = pa.querySelector('.pv-kertas'); if(!kertasEl) return;
+    kertasEl.querySelectorAll(':scope > .pv-pemisah').forEach(x=>x.remove());
+    const k = PV_KERTAS[el('pv-kertas').value] || PV_KERTAS.A4;
+    const probe = document.createElement('div');
+    probe.style.cssText = 'position:absolute;visibility:hidden;width:100mm;height:0;';
+    kertasEl.appendChild(probe); const pxMm = probe.offsetWidth/100; probe.remove();
+    if(!pxMm) return;
+    const isiMm = k.h - 30;
+    const totalMm = kertasEl.scrollHeight/pxMm - 30;
+    const halaman = Math.max(1, Math.ceil(totalMm/isiMm - 0.001));
+    for(let n=1; n<halaman; n++){
+      const g = document.createElement('div');
+      g.className = 'pv-pemisah';
+      g.style.top = (15 + n*isiMm)+'mm';
+      g.innerHTML = `<span>Batas halaman ${n} / ${n+1}</span>`;
+      kertasEl.appendChild(g);
+    }
+  }
   terapkanKertas();
+  setTimeout(gambarPemisah, 400); // ulangi setelah gambar/logo selesai dimuat
+  el('pv-garis').addEventListener('change', ()=> pa.classList.toggle('tanpa-garis', !el('pv-garis').checked));
   el('pv-kertas').addEventListener('change', terapkanKertas);
   el('pv-warna').addEventListener('change', ()=> pa.classList.toggle('bw', el('pv-warna').value==='hitam'));
   const tglIn = el('pv-tgl-in');
@@ -3193,6 +3941,111 @@ async function printSampul(sid, siswaUid){
   bukaPratinjau({namaFile: 'Sampul - '+(siswa.nama||'Siswa')});
 }
 
+/* ===================== PRINT KETERANGAN TENTANG DIRI PESERTA DIDIK ===================== */
+const BULAN_ID = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+function tglIndoIso(iso){
+  const m = String(iso||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(!m) return String(iso||'');
+  return parseInt(m[3],10)+' '+BULAN_ID[parseInt(m[2],10)-1]+' '+m[1];
+}
+function halamanBiodataHtml(siswa, bd, ot, sk, opt){
+  bd = bd || {}; ot = ot || {};
+  const v = (x)=> (x!=null && String(x).trim()!=='') ? escHtml(x) : '-';
+  const ttl = [bd.tempatLahir, bd.tanggalLahir? tglIndoIso(bd.tanggalLahir) : ''].filter(Boolean).join(', ');
+  const nisnis = (siswa.nis||'') || bd.nisn ? `${escHtml(siswa.nis||'')} / ${escHtml(bd.nisn||'')}` : '-';
+  const kepsek = sk.kepalaSekolah || {};
+  // [nomor, label, nilai, huruf-sub]; nomor kosong = baris lanjutan
+  const baris = [
+    ['1.','Nama Peserta Didik (Lengkap)', `<strong>${escHtml((siswa.nama||'').toUpperCase())}</strong>`],
+    ['2.','N I S / N I S N', nisnis],
+    ['3.','Tempat Tanggal Lahir', v(ttl)],
+    ['4.','Jenis Kelamin', v(bd.jenisKelamin)],
+    ['5.','Agama', v(bd.agama)],
+    ['6.','Status dalam keluarga', v(bd.statusKeluarga)],
+    ['7.','Anak ke', v(bd.anakKe)],
+    ['8.','Alamat Peserta didik', v(bd.alamat)],
+    ['9.','Nomor Telepon Rumah (HP)', v(bd.noTelp)],
+    ['10.','Sekolah Asal', v(bd.sekolahAsal)],
+    ['11.','Diterima di sekolah ini', ''],
+    ['','&nbsp;&nbsp;&nbsp;Di kelas', v(bd.diterimaDiKelas)],
+    ['','&nbsp;&nbsp;&nbsp;Pada tanggal', bd.tglDiterima? escHtml(tglIndoIso(bd.tglDiterima)) : '-'],
+    ['12.','Nama Orang Tua', ''],
+    ['','&nbsp;&nbsp;&nbsp;a. Ayah', v(ot.namaAyah)],
+    ['','&nbsp;&nbsp;&nbsp;b. Ibu', v(ot.namaIbu)],
+    ['13.','Pendidikan Terakhir', ''],
+    ['','&nbsp;&nbsp;&nbsp;a. Ayah', v(ot.pendidikanAyah)],
+    ['','&nbsp;&nbsp;&nbsp;b. Ibu', v(ot.pendidikanIbu)],
+    ['14.','Alamat Orang Tua', v(ot.alamat)],
+    ['','&nbsp;&nbsp;&nbsp;Nomor Telepon Rumah', v(ot.noHp)],
+    ['15.','Pekerjaan Orang Tua', ''],
+    ['','&nbsp;&nbsp;&nbsp;a. Ayah', v(ot.pekerjaanAyah)],
+    ['','&nbsp;&nbsp;&nbsp;b. Ibu', v(ot.pekerjaanIbu)],
+    ['16.','Nama Wali peserta didik', v(ot.namaWali)],
+    ['17.','Alamat Wali Peserta Didik', v(ot.alamatWali)],
+    ['','&nbsp;&nbsp;&nbsp;Nomor Telepon Rumah', v(ot.noTelpWali)],
+    ['18.','Pekerjaan Wali Peserta Didik', v(ot.pekerjaanWali)],
+  ];
+  return `
+  <div class="bio-halaman" style="position:relative;font-family:Arial,Helvetica,sans-serif;color:#111;font-size:13px;line-height:1.55;min-height:calc(var(--ph,297mm) - 30.5mm);box-sizing:border-box;padding:6mm 4mm;${opt.pisah? 'page-break-after:always;break-after:page;' : ''}">
+    ${sk.logo? `<img src="${sk.logo}" alt="" style="position:absolute;left:50%;top:44%;width:120mm;max-width:80%;transform:translate(-50%,-50%);opacity:.08;pointer-events:none;">` : ''}
+    <div style="position:relative;">
+      <div style="text-align:center;font-weight:700;font-size:16px;margin-bottom:14px;">KETERANGAN TENTANG DIRI PESERTA DIDIK</div>
+      <table style="border-collapse:collapse;width:100%;">
+        ${baris.map(([no,lab,val])=>`
+          <tr>
+            <td style="width:26px;vertical-align:top;padding:1.5px 0;">${no}</td>
+            <td style="width:225px;vertical-align:top;padding:1.5px 0;">${lab}</td>
+            <td style="width:12px;vertical-align:top;padding:1.5px 0;">${val===''? '' : ':'}</td>
+            <td style="vertical-align:top;padding:1.5px 0;">${val}</td>
+          </tr>`).join('')}
+      </table>
+      <div style="display:flex;justify-content:space-between;align-items:flex-end;margin-top:22px;page-break-inside:avoid;">
+        <div style="width:30mm;height:40mm;border:1px solid #111;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;text-align:center;">Pas Photo<br>3 x 4</div>
+        <div style="width:75mm;text-align:left;">
+          <div ${opt.idTgl? 'id="pv-tgl"' : ''}>${escHtml(opt.tempatTanggal||'')}</div>
+          <div>Kepala ${escHtml(sk.nama||'Sekolah')},</div>
+          <div style="height:22mm;"></div>
+          <div style="font-weight:700;text-decoration:underline;">${escHtml(kepsek.nama||'')}</div>
+          ${kepsek.nip? `<div>NIP. ${escHtml(kepsek.nip)}</div>` : ''}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+async function printBiodata(sid, uids, namaFile){
+  if(!uids || !uids.length) return;
+  try{
+    const sSnap = await db.ref('sekolah/'+sid).once('value');
+    if(sSnap.val()) state.sekolahData = Object.assign({}, state.sekolahData, sSnap.val());
+  }catch(e){ console.error(e); }
+  const sk = state.sekolahData || {};
+  let galat = false;
+  const data = await Promise.all(uids.map(async (id)=>{
+    const baca = (p)=> db.ref(p).once('value').then(x=>x.val()).catch(e=>{ console.error(e); galat = true; return null; });
+    const [u, bd, ot] = await Promise.all([baca('users/'+id), baca(`biodata/${sid}/${id}`), baca(`ortu/${sid}/${id}`)]);
+    return {u: u||{}, bd, ot};
+  }));
+  if(galat) toast('Sebagian data tidak dapat dibaca (periksa Firebase Rules). Bagian itu dicetak kosong.', 'err');
+  const kota = (sk.alamat||'').split(',')[0].trim();
+  const tempatTanggal = defaultTempatTanggal();
+  const tunggal = data.length === 1;
+  let old = el('print-area'); if(old) old.remove();
+  const div = document.createElement('div');
+  div.id = 'print-area';
+  div.innerHTML = data.map((d,i)=> halamanBiodataHtml(d.u, d.bd, d.ot, sk, {
+    pisah: i < data.length-1, tempatTanggal, idTgl: tunggal
+  })).join('');
+  document.body.appendChild(div);
+  const imgs = Array.from(div.querySelectorAll('img'));
+  await Promise.all(imgs.map(im=> im.decode ? im.decode().catch(()=>{}) : Promise.resolve()));
+  await new Promise(r=>setTimeout(r, 150));
+  bukaPratinjau({
+    namaFile: namaFile || ('Data Diri - '+(data[0].u.nama||'Siswa')),
+    tanggalTeks: tunggal ? tempatTanggal : undefined,
+    kota
+  });
+}
+
 /* ===================== PRINT RAPOR ===================== */
 async function printRapor(sid, kelasId, semester, siswaUid){
   let uSnap, mSnap, nAllSnap, cAllSnap, rSnap, kSnap, waliSnap;
@@ -3225,7 +4078,7 @@ async function printRapor(sid, kelasId, semester, siswaUid){
   // Percobaan baca "users" hanya masuk akal untuk peran yang mungkin diizinkan (bukan siswa) —
   // akun siswa selalu ditolak aturan keamanan Firebase untuk node ini, jadi dilewati saja
   // agar tidak memicu error permission_denied di konsol setiap kali siswa mencetak rapor.
-  if(kelasInfo.waliKelasUid && !wali.nama && state.user.activeRole !== 'siswa'){
+  if(kelasInfo.waliKelasUid && (!wali.nama || !wali.nip)){
     try{
       waliSnap = await db.ref('users/'+kelasInfo.waliKelasUid).once('value');
       const w2 = waliSnap.val()||{};
@@ -3233,6 +4086,12 @@ async function printRapor(sid, kelasId, semester, siswaUid){
     }catch(e){ console.error(e); }
   }
   const kepsek = state.sekolahData?.kepalaSekolah || {};
+  // Nama orang tua untuk kolom tanda tangan: ayah; bila kosong ibu; bila keduanya kosong wali.
+  let namaOrtu = '';
+  try{
+    const o = (await db.ref(`ortu/${sid}/${siswaUid}`).once('value')).val() || {};
+    namaOrtu = o.namaAyah || o.namaIbu || o.namaWali || '';
+  }catch(e){ console.error(e); }
 
   const rows = sortedMapel(mapel).map(([mid,m],i)=>{
     const nv = nAll[mid]?.[semester]?.[siswaUid] || {};
@@ -3284,13 +4143,13 @@ async function printRapor(sid, kelasId, semester, siswaUid){
           <th style="border:1px solid #333;padding:5px;text-align:left;">Capaian Kompetensi</th>
         </tr></thead>
         <tbody>
-        ${rows.map(r=>`<tr>
+        ${rows.map(r=>`<tr${r.no===rows.length? ' style="break-after:avoid;page-break-after:avoid;"' : ''}>
           <td style="border:1px solid #333;padding:5px;text-align:center;vertical-align:top;">${r.no}</td>
           <td style="border:1px solid #333;padding:5px;vertical-align:top;">${escHtml(r.nama)}</td>
           <td style="border:1px solid #333;padding:5px;text-align:center;vertical-align:top;font-weight:700;">${r.nilaiAkhir??'-'}</td>
           <td style="border:1px solid #333;padding:5px;vertical-align:top;">${escHtml(r.cp)}</td>
         </tr>`).join('')}
-        <tr>
+        <tr style="break-after:avoid;page-break-after:avoid;">
           <td colspan="3" style="border:1px solid #333;padding:5px;text-align:right;font-weight:700;">Jumlah</td>
           <td style="border:1px solid #333;padding:5px;font-weight:700;">${jumlah}</td>
         </tr>
@@ -3329,14 +4188,14 @@ async function printRapor(sid, kelasId, semester, siswaUid){
       <p style="margin:0 0 16px;">${rapor.catatanWaliKelas? escHtml(rapor.catatanWaliKelas).replace(/\n/g,'<br>') : '-'}</p>
       </div>
 
-      ${semester==='2'? `
-      <div class="pv-jaga" style="margin-bottom:22px;">
+      <div class="pv-jaga">${semester==='2'? `
+      <div style="margin-bottom:22px;">
         <div style="font-weight:700;margin-bottom:4px;">Keputusan</div>
         <p style="margin:0;">Berdasarkan hasil yang dicapai pada semester 1 dan 2, peserta didik ditetapkan :</p>
         <p style="margin:4px 0 0;font-weight:700;">${escHtml(rapor.keputusan || '— belum ditetapkan —')}</p>
       </div>` : ''}
 
-      <div class="pv-jaga"><table style="width:100%;margin-top:34px;">
+      <div><table style="width:100%;margin-top:34px;">
         <tr><td colspan="3" id="pv-tgl" style="text-align:right;padding-bottom:26px;">${escHtml(tempatTanggal)}</td></tr>
         <tr>
           <td style="width:34%;text-align:center;">Orang Tua/Wali</td>
@@ -3345,12 +4204,13 @@ async function printRapor(sid, kelasId, semester, siswaUid){
         </tr>
         <tr><td style="height:90px;"></td><td></td><td></td></tr>
         <tr>
-          <td style="text-align:center;border-top:1px solid #1A1A1A;">&nbsp;</td>
+          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;">${namaOrtu? escHtml(namaOrtu) : '&nbsp;'}</td>
           <td></td>
-          <td style="text-align:center;font-weight:700;">${escHtml(wali.nama||'________________')}</td>
+          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;">${escHtml(wali.nama||'________________')}</td>
         </tr>
         <tr>
-          <td></td><td></td>
+          <td style="text-align:center;border-top:1px solid #1A1A1A;padding-top:2px;">&nbsp;</td>
+          <td></td>
           <td style="text-align:center;border-top:1px solid #1A1A1A;padding-top:2px;">${wali.nip? 'NIP. '+escHtml(wali.nip) : '&nbsp;'}</td>
         </tr>
       </table>
