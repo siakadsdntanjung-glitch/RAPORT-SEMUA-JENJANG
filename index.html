@@ -8,19 +8,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<!-- Pustaka: coba file lokal (vendor/) dulu; jika tidak ada (mis. di GitHub Pages) otomatis pakai CDN -->
 <script src="vendor/firebase-app-compat.js"></script>
-<script>if(!window.firebase)document.write('<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"><\/script>');</script>
 <script src="vendor/firebase-auth-compat.js"></script>
-<script>if(!(window.firebase&&firebase.auth))document.write('<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"><\/script>');</script>
 <script src="vendor/firebase-database-compat.js"></script>
-<script>if(!(window.firebase&&firebase.database))document.write('<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"><\/script>');</script>
 <script src="vendor/jss.min.js"></script>
-<script>if(!window.jss)document.write('<script src="https://cdn.jsdelivr.net/npm/jss@10.10.0/dist/jss.min.js"><\/script>');</script>
 <script src="vendor/jss-preset-default.min.js"></script>
-<script>if(!window.jssPresetDefault)document.write('<script src="https://cdn.jsdelivr.net/npm/jss-preset-default@10.10.0/dist/jss-preset-default.min.js"><\/script>');</script>
 <script src="vendor/exceljs.min.js"></script>
-<script>if(!window.ExcelJS)document.write('<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"><\/script>');</script>
 <style>
   :root{
     --maroon:#6B1E23;
@@ -2574,6 +2567,7 @@ function navItemsFor(role){
     case 'wali_kelas': return [
       {id:'nilai', label:'Input Nilai', icon:iconEdit()},
       {id:'rekap', label:'Rekap Nilai', icon:iconBook()},
+      {id:'leger', label:'Leger Nilai', icon:iconPrint()},
       {id:'siswa', label:'Siswa Kelas', icon:iconStudent()},
       {id:'rapor', label:'Rapor & Catatan', icon:iconLock()},
       {id:'riwayat', label:'Riwayat Rapor Siswa', icon:iconBook()},
@@ -3912,8 +3906,18 @@ async function renderGuru(target, tab){
           <option value="2" ${getSemesterView()==='2'?'selected':''}>Semester 2</option>
         </select>
       </div>
+      <div>
+        <button type="button" id="btn-leger-mapel" class="btn btn-outline btn-sm">${iconPrint()} Cetak Leger</button>
+      </div>
     </div>`;
   target.appendChild(selWrap);
+  el('btn-leger-mapel').addEventListener('click', ()=>{
+    const [kid, mid] = el('sel-assign').value.split('|');
+    bukaOpsiLeger({
+      judul: 'Cetak Leger — ' + (kelas[kid]?.nama||'') + ' — ' + (mapel[mid]?.nama||''),
+      onCetak: (urut)=> printLeger({sid, kelasId:kid, semester: el('sel-sem').value, mid, urut})
+    });
+  });
   const tableTarget = document.createElement('div');
   target.appendChild(tableTarget);
 
@@ -4292,6 +4296,44 @@ async function renderWaliKelas(target, tab){
     if(siswaList.length) target.insertAdjacentHTML('beforeend', toolbarCariHtml('cari-rekap-wk', 'Cari siswa (nama / NIS)…'));
     target.appendChild(wrap);
     bindSearch('cari-rekap-wk', wrap);
+    return;
+  }
+
+  if(tab==='leger'){
+    const semester = getSemesterView();
+    const myToken = ++semRenderToken;
+    target.innerHTML = pageHeader('Leger Nilai Kelas '+kelasInfo.nama, 'Semester '+semester+' — seluruh mata pelajaran, lengkap dengan peringkat kelas.',
+      `<div class="${U.headTools}">${semesterSelectHtml('sel-sem-view')}${siswaList.length? `<button id="btn-cetak-leger" class="btn btn-primary btn-sm">${iconPrint()} Cetak Leger</button>` : ''}</div>`);
+    bindSemesterSelect('sel-sem-view', ()=> renderWaliKelas(target, 'leger'));
+    let d;
+    try{ d = await muatDataLeger(sid, kelasId, semester, null); }
+    catch(e){
+      console.error(e);
+      if(myToken!==semRenderToken) return;
+      target.insertAdjacentHTML('beforeend', errorCard(describeDbError(e)));
+      return;
+    }
+    if(myToken!==semRenderToken) return;
+    const belumLengkap = d.baris.filter(b=>!b.lengkap && d.mapelList.length).length;
+    if(belumLengkap){
+      target.insertAdjacentHTML('beforeend', `<div class="card ${U.cardNote}" style="margin-bottom:14px;">${belumLengkap} siswa belum memiliki nilai pada semua mata pelajaran, sehingga belum diberi peringkat. Peringkat dihitung dari jumlah Nilai Akhir seluruh mata pelajaran.</div>`);
+    }
+    const wrap = document.createElement('div'); wrap.className='card scroll-x';
+    wrap.innerHTML = `<table class="ledger"><thead><tr><th>No</th><th>NIS</th><th>Nama</th>${d.mapelList.map(([mid,m])=>`<th>${escHtml(m.nama)}</th>`).join('')}<th>Jumlah</th><th>Rata-Rata</th><th>Peringkat</th></tr></thead>
+      <tbody>${d.baris.length? d.baris.map((b,i)=>`
+        <tr data-cari="${cariAttr(b.u.nis, b.u.nama, b.u.namaPanggilan)}"><td>${i+1}</td><td>${escHtml(b.u.nis||'-')}</td><td class="${U.strong}">${escHtml(b.u.nama)}</td>
+        ${b.akhir.map(n=>`<td>${n!=null? n : '-'}</td>`).join('')}
+        <td class="${U.fw700}">${b.jumlah!=null? b.jumlah : '-'}</td><td>${b.rata!=null? b.rata : '-'}</td><td class="${U.fw700}">${b.peringkat!=null? b.peringkat : '-'}</td></tr>`).join('')
+        : `<tr><td colspan="${d.mapelList.length+6}" class="${U.emptyCenter}">Belum ada siswa.</td></tr>`}
+      </tbody></table>`;
+    if(d.baris.length) target.insertAdjacentHTML('beforeend', toolbarCariHtml('cari-leger-wk', 'Cari siswa (nama / NIS)…'));
+    target.appendChild(wrap);
+    bindSearch('cari-leger-wk', wrap);
+    const btn = el('btn-cetak-leger');
+    if(btn) btn.addEventListener('click', ()=> bukaOpsiLeger({
+      judul: 'Cetak Leger — Kelas ' + (kelasInfo.nama||''),
+      onCetak: (urut)=> printLeger({sid, kelasId, semester, mid:null, urut})
+    }));
     return;
   }
 
@@ -4746,8 +4788,9 @@ function bukaPratinjau(opt){
   if(!st){ st = document.createElement('style'); st.id = 'pv-page'; document.head.appendChild(st); }
   const terapkanKertas = ()=>{
     const k = PV_KERTAS[el('pv-kertas').value] || PV_KERTAS.A4;
-    pa.style.setProperty('--pw', k.w+'mm'); pa.style.setProperty('--ph', k.h+'mm');
-    st.textContent = '@page{size:'+k.css+';margin:15mm;}';
+    const kw = opt.lanskap? k.h : k.w, kh = opt.lanskap? k.w : k.h;
+    pa.style.setProperty('--pw', kw+'mm'); pa.style.setProperty('--ph', kh+'mm');
+    st.textContent = '@page{size:'+k.css+(opt.lanskap? ' landscape' : '')+';margin:15mm;}';
     gambarPemisah();
   };
   /* Garis putus-putus merah penanda batas halaman pada pratinjau (tidak ikut tercetak).
@@ -4761,7 +4804,7 @@ function bukaPratinjau(opt){
     probe.style.cssText = 'position:absolute;visibility:hidden;width:100mm;height:0;';
     kertasEl.appendChild(probe); const pxMm = probe.offsetWidth/100; probe.remove();
     if(!pxMm) return;
-    const isiMm = k.h - 30;
+    const isiMm = (opt.lanskap? k.w : k.h) - 30;
     const totalMm = kertasEl.scrollHeight/pxMm - 30;
     const halaman = Math.max(1, Math.ceil(totalMm/isiMm - 0.001));
     for(let n=1; n<halaman; n++){
@@ -4789,7 +4832,7 @@ function bukaPratinjau(opt){
     const hitam = el('pv-warna').value==='hitam';
     // Aplikasi desktop: pilih tujuan (printer / simpan PDF), tanpa pratinjau kedua.
     if(window.desktopApp && typeof window.desktopApp.cetak === 'function'){
-      window.desktopApp.cetak({hitam, w:k.w, h:k.h, namaFile: opt.namaFile});
+      window.desktopApp.cetak({hitam, w:(opt.lanskap? k.h : k.w), h:(opt.lanskap? k.w : k.h), lanskap:!!opt.lanskap, namaFile: opt.namaFile});
     } else {
       window.print();
     }
@@ -5135,6 +5178,220 @@ async function printRapor(sid, kelasId, semester, siswaUid){
   // beri waktu browser merender isi rapor sebelum dialog cetak dibuka
   await new Promise(r=>setTimeout(r, 150));
   bukaPratinjau({namaFile: 'Rapor - '+(siswa.nama||'Siswa')+' - Semester '+semester, tanggalTeks: tempatTanggal, kota: tempatTanggal.includes(',')? tempatTanggal.split(',')[0].trim() : ''});
+}
+
+/* ===================== LEGER NILAI ===================== */
+/* Peringkat kompetisi: skor sama => peringkat sama (1, 2, 2, 4). Hanya siswa yang nilainya
+   lengkap yang diperingkat, supaya siswa yang nilainya belum diinput tidak merugikan/menguntungkan. */
+function hitungPeringkatKompetisi(daftar){
+  const urut = daftar.slice().sort((a,b)=> b.skor - a.skor);
+  const hasil = {};
+  urut.forEach((d,i)=>{ hasil[d.id] = (i>0 && d.skor===urut[i-1].skor) ? hasil[urut[i-1].id] : i+1; });
+  return hasil;
+}
+function fmtDesimal(n){ return (typeof n==='number' && isFinite(n)) ? n.toFixed(1).replace('.',',') : '-'; }
+
+/* Memuat siswa + nilai satu kelas untuk satu semester.
+   midFilter = id mapel  -> leger satu mata pelajaran (panel guru mapel)
+   midFilter = null      -> leger seluruh mata pelajaran (panel wali kelas) */
+async function muatDataLeger(sid, kelasId, semester, midFilter){
+  await refreshSekolahData();
+  const [kSnap, mSnap, siswaList] = await Promise.all([
+    db.ref('kelas/'+sid+'/'+kelasId).once('value'),
+    db.ref('mapel/'+sid).once('value'),
+    fetchSiswaByKelas(sid, kelasId)
+  ]);
+  const kelasInfo = kSnap.val()||{}, mapelAll = mSnap.val()||{};
+  const mapelList = midFilter
+    ? (mapelAll[midFilter] ? [[midFilter, mapelAll[midFilter]]] : [])
+    : sortedMapel(mapelAll);
+  const snaps = await Promise.all(mapelList.map(([mid])=> db.ref(`nilai/${sid}/${kelasId}/${mid}/${semester}`).once('value')));
+  const nilaiAll = {};
+  mapelList.forEach(([mid],i)=>{ nilaiAll[mid] = snaps[i].val()||{}; });
+
+  const baris = siswaList.map(([id,u])=>{
+    const detail = mapelList.map(([mid])=> nilaiAll[mid][id] || {});
+    const akhir = detail.map(v=> typeof v.nilaiAkhir==='number' ? bulat(v.nilaiAkhir) : null);
+    const terisi = akhir.filter(n=>n!=null);
+    const jumlah = terisi.length ? terisi.reduce((a,b)=>a+b,0) : null;
+    const rata = terisi.length ? Math.round(jumlah/terisi.length) : null;   // sama dengan cara hitung pada rapor
+    const lengkap = mapelList.length>0 && terisi.length===mapelList.length;
+    return { id, u, detail, akhir, jumlah, rata, lengkap, peringkat:null };
+  });
+  const rank = hitungPeringkatKompetisi(baris.filter(b=>b.lengkap).map(b=>({id:b.id, skor:b.jumlah})));
+  baris.forEach(b=>{ if(b.lengkap) b.peringkat = rank[b.id]; });
+
+  // Statistik per mata pelajaran
+  const stat = mapelList.map(([mid],i)=>{
+    const v = baris.map(b=>b.akhir[i]).filter(n=>n!=null);
+    return v.length ? { rata: v.reduce((a,b)=>a+b,0)/v.length, max: Math.max(...v), min: Math.min(...v) } : null;
+  });
+  return { kelasInfo, mapelList, baris, stat };
+}
+
+/* Dialog pilihan sebelum mencetak leger (urutan siswa). */
+function bukaOpsiLeger({judul, onCetak}){
+  const U = uiClasses();
+  openModal(`
+    <div class="${U.pad26}">
+      <h3 class="${U.sectionTitle}">${escHtml(judul)}</h3>
+      <div class="${U.stack}">
+        <div>
+          <label class="${U.hint}">Urutan siswa pada leger</label>
+          <select id="leger-urut" class="box-input">
+            <option value="abjad">Berdasarkan abjad nama</option>
+            <option value="peringkat">Berdasarkan peringkat (juara 1 di atas)</option>
+          </select>
+        </div>
+        <div class="${U.hint}">Leger dicetak pada kertas lanskap. Ukuran kertas dan warna dapat diatur di pratinjau.</div>
+      </div>
+      <div class="${U.modalActionsSplit}">
+        <span></span>
+        <div class="${U.wrapRow}">
+          <button class="btn btn-outline btn-sm" onclick="closeModal()">Batal</button>
+          <button class="btn btn-primary btn-sm" id="leger-lanjut">${iconPrint()} Pratinjau & Cetak</button>
+        </div>
+      </div>
+    </div>`);
+  el('leger-lanjut').addEventListener('click', ()=>{
+    const urut = el('leger-urut').value;
+    closeModal();
+    onCetak(urut);
+  });
+}
+
+async function printLeger({sid, kelasId, semester, mid, urut}){
+  let d;
+  try{ d = await muatDataLeger(sid, kelasId, semester, mid); }
+  catch(e){ console.error(e); toast(describeDbError(e), 'err'); return; }
+  if(d.mapelList.length===0){ toast('Data mata pelajaran belum tersedia, leger belum dapat dicetak.', 'err'); return; }
+  if(d.baris.length===0){ toast('Belum ada siswa di kelas ini.', 'err'); return; }
+
+  const perMapel = !!mid;
+  const baris = d.baris.slice();
+  if(urut==='peringkat'){
+    baris.sort((a,b)=>{
+      if(a.peringkat!=null && b.peringkat!=null) return a.peringkat-b.peringkat || String(a.u.nama||'').localeCompare(String(b.u.nama||''),'id');
+      if(a.peringkat!=null) return -1;
+      if(b.peringkat!=null) return 1;
+      return String(a.u.nama||'').localeCompare(String(b.u.nama||''),'id');
+    });
+  }
+  const kelasNama = d.kelasInfo.nama || '';
+  const mapelUtama = perMapel ? d.mapelList[0][1] : null;
+  const kkmMapel = (m)=> (typeof m?.kkm==='number' ? m.kkm : (Number(m?.kkm)||75));
+  const kepsek = state.sekolahData?.kepalaSekolah || {};
+  const tempatTanggal = defaultTempatTanggal();
+  const adaBelumLengkap = baris.some(b=>!b.lengkap);
+
+  const th = (txt, extra)=> `<th style="border:1px solid #333;padding:4px 3px;background:#f0f0f0;vertical-align:middle;${extra||''}">${txt}</th>`;
+  const td = (txt, extra)=> `<td style="border:1px solid #333;padding:3px 4px;${extra||''}">${txt}</td>`;
+  const merah = (n, kkm)=> (n!=null && n<kkm) ? 'color:#B3261E;font-weight:700;' : '';
+
+  let tabel;
+  if(perMapel){
+    const kkm = kkmMapel(mapelUtama);
+    tabel = `
+      <table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+        <thead><tr>
+          ${th('No','width:30px;')}${th('NIS','width:80px;')}${th('Nama Siswa','text-align:left;')}
+          ${th('Harian','width:52px;')}${th('Ulangan','width:52px;')}${th('Mid Semester','width:62px;')}${th('UTS','width:46px;')}${th('UAS','width:46px;')}
+          ${th('Nilai Akhir','width:58px;')}${th('Predikat','width:56px;')}${th('Peringkat','width:62px;')}
+        </tr></thead>
+        <tbody>
+        ${baris.map((b,i)=>{
+          const v = b.detail[0] || {};
+          const na = b.akhir[0];
+          const f = (x)=> (x==null || x==='') ? '-' : escHtml(String(x));
+          return `<tr>
+            ${td(i+1,'text-align:center;')}${td(escHtml(b.u.nis||'-'),'text-align:center;')}${td(escHtml(b.u.nama||''))}
+            ${td(f(v.harian??v.tugas),'text-align:center;')}${td(f(v.ulangan),'text-align:center;')}${td(f(v.mid),'text-align:center;')}${td(f(v.uts),'text-align:center;')}${td(f(v.uas),'text-align:center;')}
+            ${td(na!=null? na : '-','text-align:center;font-weight:700;'+merah(na,kkm))}${td(escHtml(v.predikat||'-'),'text-align:center;')}${td(b.peringkat!=null? b.peringkat : '-','text-align:center;font-weight:700;')}
+          </tr>`;
+        }).join('')}
+        ${d.stat[0] ? `
+        <tr style="break-inside:avoid;">${td('Rata-rata kelas','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="8" ')}${td(fmtDesimal(d.stat[0].rata),'text-align:center;font-weight:700;background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>
+        <tr style="break-inside:avoid;">${td('Nilai tertinggi','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="8" ')}${td(d.stat[0].max,'text-align:center;font-weight:700;background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>
+        <tr style="break-inside:avoid;">${td('Nilai terendah','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="8" ')}${td(d.stat[0].min,'text-align:center;font-weight:700;background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>` : ''}
+        </tbody>
+      </table>`;
+  } else {
+    const n = d.mapelList.length;
+    const fs = n>14 ? 9.5 : n>10 ? 10.5 : 11.5;
+    tabel = `
+      <table style="width:100%;border-collapse:collapse;font-size:${fs}px;">
+        <thead><tr>
+          ${th('No','width:26px;')}${th('NIS','width:70px;')}${th('Nama Siswa','text-align:left;min-width:130px;')}
+          ${d.mapelList.map(([id,m])=> th(escHtml(m.nama),'font-size:'+(fs-0.5)+'px;word-break:break-word;')).join('')}
+          ${th('Jumlah','width:50px;')}${th('Rata-Rata','width:52px;')}${th('Peringkat','width:56px;')}
+        </tr></thead>
+        <tbody>
+        ${baris.map((b,i)=>`<tr>
+          ${td(i+1,'text-align:center;')}${td(escHtml(b.u.nis||'-'),'text-align:center;')}${td(escHtml(b.u.nama||''))}
+          ${b.akhir.map((na,j)=> td(na!=null? na : '-','text-align:center;'+merah(na, kkmMapel(d.mapelList[j][1])))).join('')}
+          ${td(b.jumlah!=null? b.jumlah : '-','text-align:center;font-weight:700;')}${td(b.rata!=null? b.rata : '-','text-align:center;font-weight:700;')}${td(b.peringkat!=null? b.peringkat : '-','text-align:center;font-weight:700;')}
+        </tr>`).join('')}
+        <tr style="break-inside:avoid;">${td('Rata-rata kelas','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="3" ')}${d.stat.map(s2=> td(s2? fmtDesimal(s2.rata) : '-','text-align:center;background:#f7f7f7;')).join('')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>
+        <tr style="break-inside:avoid;">${td('Nilai tertinggi','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="3" ')}${d.stat.map(s2=> td(s2? s2.max : '-','text-align:center;background:#f7f7f7;')).join('')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>
+        <tr style="break-inside:avoid;">${td('Nilai terendah','text-align:right;font-weight:700;background:#f7f7f7;').replace('<td ','<td colspan="3" ')}${d.stat.map(s2=> td(s2? s2.min : '-','text-align:center;background:#f7f7f7;')).join('')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}${td('','background:#f7f7f7;')}</tr>
+        </tbody>
+      </table>`;
+  }
+
+  // Penandatangan: wali kelas (leger kelas) atau guru mata pelajaran (leger per mapel)
+  let pen = { jabatan: 'Wali Kelas ' + kelasNama, nama: d.kelasInfo.waliKelasNama || '', nip: d.kelasInfo.waliKelasNip || '' };
+  if(perMapel) pen = { jabatan: 'Guru Mata Pelajaran', nama: state.user?.nama || '', nip: state.user?.nip || '' };
+
+  let old = el('print-area'); if(old) old.remove();
+  const div = document.createElement('div');
+  div.id = 'print-area';
+  div.innerHTML = `
+    <div style="font-family:Inter,sans-serif;padding:10px 6px;color:#1A1A1A;font-size:12px;line-height:1.5;">
+      <div style="text-align:center;font-weight:700;margin-bottom:10px;padding-bottom:6px;border-bottom:2px solid #1A1A1A;">
+        <div style="font-size:15px;letter-spacing:0.3px;">${perMapel? 'LEGER NILAI MATA PELAJARAN' : 'LEGER NILAI KELAS'}</div>
+        <div style="font-size:12.5px;margin-top:2px;">${escHtml((state.sekolahData?.nama||'').toUpperCase())}</div>
+        <div style="font-size:12px;margin-top:1px;font-weight:600;">SEMESTER ${String(semester)==='2'?'GENAP':'GANJIL'} TAHUN PELAJARAN ${escHtml(state.sekolahData?.tahunAjaranAktif||'')}</div>
+      </div>
+      <table style="margin-bottom:8px;">
+        <tr><td style="padding:1px 14px 1px 0;">Kelas</td><td>: ${escHtml(kelasNama)}</td></tr>
+        ${perMapel? `<tr><td style="padding:1px 14px 1px 0;">Mata Pelajaran</td><td>: ${escHtml(mapelUtama.nama||'')}</td></tr>
+        <tr><td style="padding:1px 14px 1px 0;">KKM</td><td>: ${kkmMapel(mapelUtama)}</td></tr>` : ''}
+        <tr><td style="padding:1px 14px 1px 0;">Semester</td><td>: ${semesterLabel(semester)}</td></tr>
+        <tr><td style="padding:1px 14px 1px 0;">Jumlah Siswa</td><td>: ${baris.length} siswa</td></tr>
+      </table>
+      ${tabel}
+      <div style="font-size:10.5px;margin-top:6px;">
+        Keterangan: Nilai berwarna merah berada di bawah KKM. Peringkat ${perMapel? 'dihitung dari Nilai Akhir mata pelajaran ini' : 'dihitung dari jumlah Nilai Akhir seluruh mata pelajaran'}; nilai yang sama mendapat peringkat yang sama.
+        ${adaBelumLengkap && !perMapel ? '<br>Tanda “-” pada kolom Peringkat berarti nilai siswa belum lengkap pada seluruh mata pelajaran.' : ''}
+        ${adaBelumLengkap && perMapel ? '<br>Tanda “-” pada kolom Peringkat berarti nilai siswa belum diinput.' : ''}
+      </div>
+      <div class="pv-jaga" style="margin-top:22px;">
+        <table style="width:100%;">
+          <tr><td></td><td id="pv-tgl" style="text-align:right;padding-bottom:6px;">${escHtml(tempatTanggal)}</td></tr>
+          <tr>
+            <td style="width:50%;text-align:center;">Mengetahui,<br><b>Kepala Sekolah</b></td>
+            <td style="width:50%;text-align:center;"><br><b>${escHtml(pen.jabatan)}</b></td>
+          </tr>
+          <tr><td style="height:70px;"></td><td></td></tr>
+          <tr>
+            <td style="text-align:center;font-weight:700;">${escHtml(kepsek.nama||'________________')}</td>
+            <td style="text-align:center;font-weight:700;">${escHtml(pen.nama||'________________')}</td>
+          </tr>
+          <tr>
+            <td style="text-align:center;">${kepsek.nip? 'NIP. '+escHtml(kepsek.nip) : '&nbsp;'}</td>
+            <td style="text-align:center;">${pen.nip? 'NIP. '+escHtml(pen.nip) : '&nbsp;'}</td>
+          </tr>
+        </table>
+      </div>
+    </div>`;
+  document.body.appendChild(div);
+  await new Promise(r=>setTimeout(r, 150));
+  bukaPratinjau({
+    lanskap: true,
+    namaFile: 'Leger - ' + kelasNama + (perMapel? ' - '+(mapelUtama.nama||'') : '') + ' - Semester ' + semester,
+    tanggalTeks: tempatTanggal,
+    kota: tempatTanggal.includes(',')? tempatTanggal.split(',')[0].trim() : ''
+  });
 }
 
 /* ===================== INIT ===================== */
