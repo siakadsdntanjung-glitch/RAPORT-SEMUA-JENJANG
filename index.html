@@ -8,12 +8,12 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jss/10.10.0/jss.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jss-preset-default@10.10.0/dist/jss-preset-default.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script src="vendor/firebase-app-compat.js"></script>
+<script src="vendor/firebase-auth-compat.js"></script>
+<script src="vendor/firebase-database-compat.js"></script>
+<script src="vendor/jss.min.js"></script>
+<script src="vendor/jss-preset-default.min.js"></script>
+<script src="vendor/exceljs.min.js"></script>
 <style>
   :root{
     --maroon:#6B1E23;
@@ -3863,10 +3863,10 @@ function loadingCard(msg){
 }
 
 /* ===================== GURU MAPEL ===================== */
-/* Nilai Akhir = rata-rata nilai formatif (Harian, Ulangan, Mid Semester yang terisi) x bobot formatif + UTS x bobot UTS + UAS x bobot UAS.
+/* Nilai Akhir = rata-rata nilai formatif (Harian, Ulangan yang terisi) x bobot formatif + UTS x bobot UTS + UAS x bobot UAS.
    Bobot formatif/UTS/UAS = 30/30/40 (sama seperti rumus lama Tugas/UTS/UAS). Jumlah bobot harus 1; ubah di sini bila berbeda. */
 const BOBOT_NILAI = {formatif:0.3, uts:0.3, uas:0.4};
-const BOBOT_TEKS = `rata-rata (Harian, Ulangan, Mid Semester) ${Math.round(BOBOT_NILAI.formatif*100)}% + UTS ${Math.round(BOBOT_NILAI.uts*100)}% + UAS ${Math.round(BOBOT_NILAI.uas*100)}%`;
+const BOBOT_TEKS = `rata-rata (Harian, Ulangan) ${Math.round(BOBOT_NILAI.formatif*100)}% + UTS ${Math.round(BOBOT_NILAI.uts*100)}% + UAS ${Math.round(BOBOT_NILAI.uas*100)}%`;
 
 async function renderGuru(target, tab){
   if(tab==='ttd') return renderTandaTangan(target);
@@ -3957,7 +3957,7 @@ async function renderGuru(target, tab){
       <div class="${U.hintMb10}">Nilai Akhir = ${BOBOT_TEKS}.</div>
       <div class="card scroll-x">
         <table class="ledger">
-          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Harian</th><th>Ulangan</th><th>Mid Semester</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
+          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Harian</th><th>Ulangan</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
           <tbody>
           ${siswaList.length? siswaList.map(([id,u])=>{
             const nv = nilaiData[id] || {};
@@ -3967,7 +3967,6 @@ async function renderGuru(target, tab){
               <td class="${U.strong}">${escHtml(u.nama)}</td>
               <td><input type="number" min="0" max="100" class="box-input inp-harian ${U.inpNilai}" value="${nv.harian??nv.tugas??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-ulangan ${U.inpNilai}" value="${nv.ulangan??''}"></td>
-              <td><input type="number" min="0" max="100" class="box-input inp-mid ${U.inpNilai}" value="${nv.mid??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uts ${U.inpNilai}" value="${nv.uts??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uas ${U.inpNilai}" value="${nv.uas??''}"></td>
               <td class="td-akhir ${U.fw700}">${nv.nilaiAkhir!=null? bulat(nv.nilaiAkhir) : '-'}</td>
@@ -3977,7 +3976,7 @@ async function renderGuru(target, tab){
               </td>
               <td><button class="btn btn-outline btn-sm save-row">Simpan</button></td>
             </tr>`;
-          }).join('') : `<tr><td colspan="11" class="${U.emptyLoose}">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
+          }).join('') : `<tr><td colspan="10" class="${U.emptyLoose}">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -3986,12 +3985,12 @@ async function renderGuru(target, tab){
     bindSearch('cari-nilai', tableTarget);
     // Baris dianggap kosong bila ketiga kolom nilai belum diisi sama sekali.
     function barisKosong(row){
-      return ['.inp-harian','.inp-ulangan','.inp-mid','.inp-uts','.inp-uas']
+      return ['.inp-harian','.inp-ulangan','.inp-uts','.inp-uas']
         .every(sel => String(row.querySelector(sel).value).trim() === '');
     }
     // Kembalikan pesan bila ada angka di luar rentang 0–100, atau null bila valid.
     function validasiBaris(row){
-      const cek = [['.inp-harian','Harian'],['.inp-ulangan','Ulangan'],['.inp-mid','Mid Semester'],['.inp-uts','UTS'],['.inp-uas','UAS']];
+      const cek = [['.inp-harian','Harian'],['.inp-ulangan','Ulangan'],['.inp-uts','UTS'],['.inp-uas','UAS']];
       for(const [sel, label] of cek){
         const raw = String(row.querySelector(sel).value).trim();
         if(raw === '') continue;
@@ -4001,11 +4000,11 @@ async function renderGuru(target, tab){
       return null;
     }
     function computeAndSave(row){
-      // Harian/Ulangan/Mid: yang kosong tidak ikut dirata-ratakan (bukan dihitung 0); disimpan hanya yang terisi.
+      // Harian/Ulangan: yang kosong tidak ikut dirata-ratakan (bukan dihitung 0); disimpan hanya yang terisi.
       const baca = (sel)=>{ const r = String(row.querySelector(sel).value).trim(); return r===''? null : parseFloat(r); };
-      const harian = baca('.inp-harian'), ulangan = baca('.inp-ulangan'), mid = baca('.inp-mid');
+      const harian = baca('.inp-harian'), ulangan = baca('.inp-ulangan');
       const uts = baca('.inp-uts')||0, uas = baca('.inp-uas')||0;
-      const formatifIsi = [harian, ulangan, mid].filter(n=>n!=null);
+      const formatifIsi = [harian, ulangan].filter(n=>n!=null);
       const formatif = formatifIsi.length? formatifIsi.reduce((a,b)=>a+b,0)/formatifIsi.length : 0;
       const akhir = Math.round(formatif*BOBOT_NILAI.formatif + uts*BOBOT_NILAI.uts + uas*BOBOT_NILAI.uas);
       const predikat = akhir>=90?'A':akhir>=80?'B':akhir>=kkm?'C':'D';
@@ -4020,7 +4019,6 @@ async function renderGuru(target, tab){
       const payload = {uts, uas, nilaiAkhir:akhir, predikat};
       if(harian!=null) payload.harian = harian;
       if(ulangan!=null) payload.ulangan = ulangan;
-      if(mid!=null) payload.mid = mid;
       return payload;
     }
     function refreshProgress(){
@@ -5425,7 +5423,7 @@ async function printLegerMapel(sid, kelasId, mapelId, semester){
       <thead><tr>
         <th style="${LEGER_TH}width:28px;">No</th><th style="${LEGER_TH}width:80px;">NIS</th>
         <th style="${LEGER_TH}text-align:left;">Nama Siswa</th>
-        <th style="${LEGER_TH}">Harian</th><th style="${LEGER_TH}">Ulangan</th><th style="${LEGER_TH}">Mid Semester</th>
+        <th style="${LEGER_TH}">Harian</th><th style="${LEGER_TH}">Ulangan</th>
         <th style="${LEGER_TH}">UTS</th><th style="${LEGER_TH}">UAS</th>
         <th style="${LEGER_TH}">Nilai Akhir</th><th style="${LEGER_TH}">Predikat</th><th style="${LEGER_TH}">Ketuntasan</th>
       </tr></thead>
@@ -5440,7 +5438,6 @@ async function printLegerMapel(sid, kelasId, mapelId, semester){
           <td style="${LEGER_TD}">${escHtml(u.nama||'')}</td>
           <td style="${LEGER_TD}text-align:center;">${sel(v(hr))}</td>
           <td style="${LEGER_TD}text-align:center;">${sel(v(n.ulangan))}</td>
-          <td style="${LEGER_TD}text-align:center;">${sel(v(n.mid))}</td>
           <td style="${LEGER_TD}text-align:center;">${sel(v(n.uts))}</td>
           <td style="${LEGER_TD}text-align:center;">${sel(v(n.uas))}</td>
           <td style="${LEGER_TD}text-align:center;font-weight:700;">${sel(akhir)}</td>
