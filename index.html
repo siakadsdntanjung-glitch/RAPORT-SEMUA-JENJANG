@@ -625,7 +625,7 @@ const APP_LOGO = document.getElementById('app-favicon').getAttribute('href');
 /* PENTING: samakan angka ini dengan field "version" di package.json setiap kali merilis
    pembaruan aplikasi desktop. Saat dibungkus dengan Electron (lihat main.js/preload.js),
    nilai ini otomatis disinkronkan dari package.json lewat window.desktopApp.getVersion(). */
-let APP_VERSION = '2.1.5';
+let APP_VERSION = '2.2.2';
 if(window.desktopApp && typeof window.desktopApp.getVersion === 'function'){
   window.desktopApp.getVersion().then(v=>{ if(v) APP_VERSION = v; });
 }
@@ -941,6 +941,22 @@ function sortedMapel(mapel){
     if(nb) return 1;
     return (a[1]?.nama||'').localeCompare(b[1]?.nama||'');
   });
+}
+/* Mapel yang benar-benar diampu di sebuah kelas (menurut Penugasan Guru Mapel).
+   Mapel yang tidak ditugaskan ke kelas tsb (mis. Koding di Kelas 4) tidak ikut tampil di rapor,
+   walau masih ada sisa nilai lama di database. Bila data penugasan kelas itu kosong atau
+   tidak bisa dibaca, semua mapel dipakai seperti sebelumnya. */
+async function mapelUntukKelas(sid, kelasId, mapel){
+  try{
+    const pSnap = await db.ref(`pengampu/${sid}/${kelasId}`).once('value');
+    const peng = pSnap.val();
+    if(!peng || typeof peng!=='object') return mapel;
+    const ids = Object.keys(peng).filter(k=>peng[k]);
+    if(!ids.length) return mapel;
+    const hasil = {};
+    Object.entries(mapel||{}).forEach(([mid,m])=>{ if(ids.includes(mid)) hasil[mid] = m; });
+    return hasil;
+  }catch(e){ console.error(e); return mapel; }
 }
 function escHtml(str){
   return String(str??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -3866,7 +3882,7 @@ function loadingCard(msg){
 /* Nilai Akhir = rata-rata nilai formatif (Harian, Ulangan yang terisi) x bobot formatif + UTS x bobot UTS + UAS x bobot UAS.
    Bobot formatif/UTS/UAS = 30/30/40 (sama seperti rumus lama Tugas/UTS/UAS). Jumlah bobot harus 1; ubah di sini bila berbeda. */
 const BOBOT_NILAI = {formatif:0.3, uts:0.3, uas:0.4};
-const BOBOT_TEKS = `rata-rata (Harian, Ulangan) ${Math.round(BOBOT_NILAI.formatif*100)}% + UTS ${Math.round(BOBOT_NILAI.uts*100)}% + UAS ${Math.round(BOBOT_NILAI.uas*100)}%`;
+const BOBOT_TEKS = `rata-rata (Harian, Tugas, Ulangan) ${Math.round(BOBOT_NILAI.formatif*100)}% + UTS ${Math.round(BOBOT_NILAI.uts*100)}% + UAS ${Math.round(BOBOT_NILAI.uas*100)}%`;
 
 async function renderGuru(target, tab){
   if(tab==='ttd') return renderTandaTangan(target);
@@ -3957,7 +3973,7 @@ async function renderGuru(target, tab){
       <div class="${U.hintMb10}">Nilai Akhir = ${BOBOT_TEKS}.</div>
       <div class="card scroll-x">
         <table class="ledger">
-          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Harian</th><th>Ulangan</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
+          <thead><tr><th>NIS</th><th>Nama Siswa</th><th>Harian</th><th>Tugas</th><th>Ulangan</th><th>UTS</th><th>UAS</th><th>Nilai Akhir</th><th>Predikat</th><th>Capaian Pembelajaran (otomatis)</th><th></th></tr></thead>
           <tbody>
           ${siswaList.length? siswaList.map(([id,u])=>{
             const nv = nilaiData[id] || {};
@@ -3966,6 +3982,7 @@ async function renderGuru(target, tab){
               <td>${escHtml(u.nis||'-')}</td>
               <td class="${U.strong}">${escHtml(u.nama)}</td>
               <td><input type="number" min="0" max="100" class="box-input inp-harian ${U.inpNilai}" value="${nv.harian??nv.tugas??''}"></td>
+              <td><input type="number" min="0" max="100" class="box-input inp-tugas ${U.inpNilai}" value="${nv.nilaiTugas??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-ulangan ${U.inpNilai}" value="${nv.ulangan??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uts ${U.inpNilai}" value="${nv.uts??''}"></td>
               <td><input type="number" min="0" max="100" class="box-input inp-uas ${U.inpNilai}" value="${nv.uas??''}"></td>
@@ -3976,7 +3993,7 @@ async function renderGuru(target, tab){
               </td>
               <td><button class="btn btn-outline btn-sm save-row">Simpan</button></td>
             </tr>`;
-          }).join('') : `<tr><td colspan="10" class="${U.emptyLoose}">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
+          }).join('') : `<tr><td colspan="11" class="${U.emptyLoose}">Belum ada siswa terdaftar di kelas <strong>${escHtml(kelas[kid]?.nama||'-')}</strong>.<br>Minta Admin Sekolah menambahkan siswa dan memastikan kelasnya sudah dipilih pada data siswa.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -3985,12 +4002,12 @@ async function renderGuru(target, tab){
     bindSearch('cari-nilai', tableTarget);
     // Baris dianggap kosong bila ketiga kolom nilai belum diisi sama sekali.
     function barisKosong(row){
-      return ['.inp-harian','.inp-ulangan','.inp-uts','.inp-uas']
+      return ['.inp-harian','.inp-tugas','.inp-ulangan','.inp-uts','.inp-uas']
         .every(sel => String(row.querySelector(sel).value).trim() === '');
     }
     // Kembalikan pesan bila ada angka di luar rentang 0–100, atau null bila valid.
     function validasiBaris(row){
-      const cek = [['.inp-harian','Harian'],['.inp-ulangan','Ulangan'],['.inp-uts','UTS'],['.inp-uas','UAS']];
+      const cek = [['.inp-harian','Harian'],['.inp-tugas','Tugas'],['.inp-ulangan','Ulangan'],['.inp-uts','UTS'],['.inp-uas','UAS']];
       for(const [sel, label] of cek){
         const raw = String(row.querySelector(sel).value).trim();
         if(raw === '') continue;
@@ -4002,9 +4019,9 @@ async function renderGuru(target, tab){
     function computeAndSave(row){
       // Harian/Ulangan: yang kosong tidak ikut dirata-ratakan (bukan dihitung 0); disimpan hanya yang terisi.
       const baca = (sel)=>{ const r = String(row.querySelector(sel).value).trim(); return r===''? null : parseFloat(r); };
-      const harian = baca('.inp-harian'), ulangan = baca('.inp-ulangan');
+      const harian = baca('.inp-harian'), tugas = baca('.inp-tugas'), ulangan = baca('.inp-ulangan');
       const uts = baca('.inp-uts')||0, uas = baca('.inp-uas')||0;
-      const formatifIsi = [harian, ulangan].filter(n=>n!=null);
+      const formatifIsi = [harian, tugas, ulangan].filter(n=>n!=null);
       const formatif = formatifIsi.length? formatifIsi.reduce((a,b)=>a+b,0)/formatifIsi.length : 0;
       const akhir = Math.round(formatif*BOBOT_NILAI.formatif + uts*BOBOT_NILAI.uts + uas*BOBOT_NILAI.uas);
       const predikat = akhir>=90?'A':akhir>=80?'B':akhir>=kkm?'C':'D';
@@ -4018,6 +4035,7 @@ async function renderGuru(target, tab){
       cpEl.className = 'cp-preview ' + U.cpPreview + ' ' + (cp.ok? U.cpOk : U.cpBad);
       const payload = {uts, uas, nilaiAkhir:akhir, predikat};
       if(harian!=null) payload.harian = harian;
+      if(tugas!=null) payload.nilaiTugas = tugas;
       if(ulangan!=null) payload.ulangan = ulangan;
       return payload;
     }
@@ -4230,7 +4248,7 @@ async function renderWaliKelas(target, tab){
       fetchSiswaByKelas(sid, kelasId)
     ]);
     kelasInfo = kSnap.val()||{};
-    mapel = mSnap.val()||{};
+    mapel = await mapelUntukKelas(sid, kelasId, mSnap.val()||{});
     siswaList = sList;
   }catch(e){
     console.error(e);
@@ -4430,7 +4448,7 @@ async function renderSiswa(target, tab){
       const [mSnap, rSnap] = await Promise.all([
         db.ref('mapel/'+sid).once('value'), db.ref(`rapor/${sid}/${kelasId}/${semester}/${state.user.uid}`).once('value')
       ]);
-      mapel = mSnap.val()||{};
+      mapel = await mapelUntukKelas(sid, kelasId, mSnap.val()||{});
       raporInfo = rSnap.val()||{};
       for(const [mid,m] of sortedMapel(mapel)){
         const nS = await db.ref(`nilai/${sid}/${kelasId}/${mid}/${semester}/${state.user.uid}`).once('value');
@@ -4464,7 +4482,7 @@ async function renderSiswa(target, tab){
         <tbody>${nilaiRows.length? nilaiRows.map(n=>`
           <tr><td class="${U.strong}">${escHtml(n.nama)}</td><td>${n.harian??n.tugas??'-'}</td><td>${n.ulangan??'-'}</td><td>${n.mid??'-'}</td><td>${n.uts??'-'}</td><td>${n.uas??'-'}</td>
           <td class="${U.fw700}">${n.nilaiAkhir!=null? bulat(n.nilaiAkhir) : '-'}</td><td>${n.predikat? predikatBadge(n.predikat):'-'}</td></tr>
-          <tr><td colspan="8" class="${U.cpRow}"><strong class="${U.textMain}">Capaian Pembelajaran:</strong> ${n.cp? escHtml(n.cp).replace(/\n/g,'<br>') : `<span class="${U.italic}">Belum diisi.</span>`}</td></tr>`).join('') :
+          <tr><td colspan="8" class="${U.cpRow}" style="text-align:justify;text-justify:inter-word;"><strong class="${U.textMain}">Capaian Pembelajaran:</strong> ${n.cp? escHtml(n.cp).replace(/\n/g,'<br>') : `<span class="${U.italic}">Belum diisi.</span>`}</td></tr>`).join('') :
           `<tr><td colspan="8" class="${U.emptyCenter}">Belum ada nilai tercatat.</td></tr>`}
         </tbody>
       </table>`;
@@ -4802,7 +4820,7 @@ function bukaPratinjau(opt){
     const hitam = el('pv-warna').value==='hitam';
     // Aplikasi desktop: pilih tujuan (printer / simpan PDF), tanpa pratinjau kedua.
     if(window.desktopApp && typeof window.desktopApp.cetak === 'function'){
-      window.desktopApp.cetak({hitam, w:k.w, h:k.h, namaFile: opt.namaFile});
+      window.desktopApp.cetak({hitam, w:k.w, h:k.h, landscape: !!opt.landscape, namaFile: opt.namaFile});
     } else {
       window.print();
     }
@@ -5014,11 +5032,14 @@ async function printRapor(sid, kelasId, semester, siswaUid){
     namaOrtu = o.namaAyah || o.namaIbu || o.namaWali || '';
   }catch(e){ console.error(e); }
 
-  const rows = sortedMapel(mapel).map(([mid,m],i)=>{
+  // Mata pelajaran yang belum ada nilainya tidak dimuat di rapor; nomor urut disusun ulang.
+  const mapelAktif = await mapelUntukKelas(sid, kelasId, mapel);
+  const rows = sortedMapel(mapelAktif).map(([mid,m])=>{
     const nv = nAll[mid]?.[semester]?.[siswaUid] || {};
     const cp = buildCapaianText(cAll[mid]?.[semester], nv.nilaiAkhir, siswa);
-    return { no:i+1, nama:m.nama, nilaiAkhir: bulat(nv.nilaiAkhir), cp: cp.ok? cp.text : (nv.nilaiAkhir!=null? 'Deskripsi belum diatur oleh guru mapel.' : 'Nilai belum diisi.') };
-  });
+    return { nama:m.nama, nilaiAkhir: bulat(nv.nilaiAkhir), cp: cp.ok? cp.text : (nv.nilaiAkhir!=null? 'Deskripsi belum diatur oleh guru mapel.' : 'Nilai belum diisi.') };
+  }).filter(r=> typeof r.nilaiAkhir==='number' && isFinite(r.nilaiAkhir))
+    .map((r,i)=> Object.assign(r, { no:i+1 }));
   const nilaiValid = rows.filter(r=>typeof r.nilaiAkhir==='number');
   const jumlah = nilaiValid.reduce((a,r)=>a+r.nilaiAkhir,0);
   const rataRata = nilaiValid.length? Math.round(jumlah/nilaiValid.length) : 0;
@@ -5069,7 +5090,7 @@ async function printRapor(sid, kelasId, semester, siswaUid){
           <td style="border:1px solid #333;padding:5px;text-align:center;vertical-align:top;">${r.no}</td>
           <td style="border:1px solid #333;padding:5px;vertical-align:top;">${escHtml(r.nama)}</td>
           <td style="border:1px solid #333;padding:5px;text-align:center;vertical-align:top;font-weight:700;">${r.nilaiAkhir??'-'}</td>
-          <td style="border:1px solid #333;padding:5px;vertical-align:top;">${escHtml(r.cp)}</td>
+          <td style="border:1px solid #333;padding:5px;vertical-align:top;text-align:justify;text-justify:inter-word;">${escHtml(r.cp)}</td>
         </tr>`).join('')}
         <tr style="break-after:avoid;page-break-after:avoid;">
           <td colspan="3" style="border:1px solid #333;padding:5px;text-align:right;font-weight:700;">Jumlah</td>
@@ -5125,30 +5146,30 @@ async function printRapor(sid, kelasId, semester, siswaUid){
       </div>` : ''}
 
       <div><table style="width:100%;margin-top:34px;">
-        <tr><td colspan="3" id="pv-tgl" style="text-align:right;padding-bottom:26px;">${escHtml(tempatTanggal)}</td></tr>
+        <tr><td></td><td></td><td id="pv-tgl" style="text-align:center;padding-bottom:26px;">${escHtml(tempatTanggal)}</td></tr>
         <tr>
-          <td style="width:34%;text-align:center;">Orang Tua/Wali</td>
-          <td style="width:32%;"></td>
-          <td style="width:34%;text-align:center;">Wali Kelas ${escHtml(kelasInfo.nama||'')}</td>
+          <td style="width:28%;text-align:center;">Orang Tua/Wali</td>
+          <td style="width:16%;"></td>
+          <td style="width:56%;text-align:center;">Wali Kelas ${escHtml(kelasInfo.nama||'')}</td>
         </tr>
         <tr><td style="height:90px;"></td><td></td><td style="height:90px;"><div style="height:90px;display:flex;align-items:center;justify-content:center;">${ttdImgHtml(ttdWaliSrc)}</div></td></tr>
         <tr>
-          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;">${namaOrtu? escHtml(namaOrtu) : '&nbsp;'}</td>
+          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;">${namaOrtu? '<span style="display:inline-block;border-bottom:1px solid #1A1A1A;padding:0 4px 1px;">'+escHtml(namaOrtu)+'</span>' : '<span style="display:inline-block;border-bottom:1px solid #1A1A1A;min-width:120px;">&nbsp;</span>'}</td>
           <td></td>
-          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;">${escHtml(wali.nama||'________________')}</td>
+          <td style="text-align:center;font-weight:700;vertical-align:bottom;padding:0 6px 2px;white-space:nowrap;"><span style="display:inline-block;border-bottom:1px solid #1A1A1A;padding:0 4px 1px;">${escHtml(wali.nama||'________________')}</span></td>
         </tr>
         <tr>
-          <td style="text-align:center;border-top:1px solid #1A1A1A;padding-top:2px;">&nbsp;</td>
+          <td style="text-align:center;padding-top:2px;">&nbsp;</td>
           <td></td>
-          <td style="text-align:center;border-top:1px solid #1A1A1A;padding-top:2px;">${wali.nip? 'NIP. '+escHtml(wali.nip) : '&nbsp;'}</td>
+          <td style="text-align:center;padding-top:2px;">${wali.nip? 'NIP. '+escHtml(wali.nip) : '&nbsp;'}</td>
         </tr>
       </table>
       <div style="text-align:center;margin-top:26px;">
         <div>Mengetahui</div>
         <div style="font-weight:700;">Kepala Sekolah</div>
         <div style="height:90px;display:flex;align-items:center;justify-content:center;">${ttdImgHtml(ttdKepsekSrc)}</div>
-        <div><div style="font-weight:700;display:inline-block;min-width:220px;padding-top:2px;">${escHtml(kepsek.nama||'________________')}</div></div>
-        <div><div style="border-top:1px solid #1A1A1A;display:inline-block;min-width:220px;padding-top:2px;">${kepsek.nip? 'NIP. '+escHtml(kepsek.nip) : '&nbsp;'}</div></div>
+        <div><div style="font-weight:700;display:inline-block;border-bottom:1px solid #1A1A1A;padding:2px 4px 1px;">${escHtml(kepsek.nama||'________________')}</div></div>
+        <div><div style="display:inline-block;padding-top:2px;">${kepsek.nip? 'NIP. '+escHtml(kepsek.nip) : '&nbsp;'}</div></div>
       </div>
       </div>
     </div>`;
@@ -5331,7 +5352,7 @@ async function printLegerKelas(sid, kelasId, semester){
       db.ref('kelas/'+sid+'/'+kelasId).once('value'), db.ref('mapel/'+sid).once('value'),
       fetchSiswaByKelas(sid, kelasId)
     ]);
-    kelasInfo = kSnap.val()||{}; mapel = mSnap.val()||{}; siswaList = sList;
+    kelasInfo = kSnap.val()||{}; mapel = await mapelUntukKelas(sid, kelasId, mSnap.val()||{}); siswaList = sList;
     const mids = Object.keys(mapel);
     const snaps = await Promise.all(mids.map(mid=> db.ref(`nilai/${sid}/${kelasId}/${mid}/${semester}`).once('value')));
     mids.forEach((mid,i)=>{ nilaiAll[mid] = snaps[i].val()||{}; });
